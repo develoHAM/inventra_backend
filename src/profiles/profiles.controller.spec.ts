@@ -12,9 +12,10 @@ import { REQUIRE_PERMISSIONS_KEY } from '../authorization/decorators/require-per
 import { ProfileStatus } from '../generated/prisma/enums';
 import type { AuthProfile } from '../auth/types/auth-profile';
 
-/** The removal route. The other routes are covered by the profiles e2e suite. */
+/** The removal and decline routes. The other routes are covered by the profiles e2e suite. */
 describe('ProfilesController', () => {
   let controller: ProfilesController;
+  let profiles: { decline: jest.Mock };
   let leaving: { remove: jest.Mock };
 
   const ownerCaller: AuthProfile = {
@@ -31,9 +32,10 @@ describe('ProfilesController', () => {
     Reflect.getMetadata(key, ProfilesController.prototype[method]);
 
   beforeEach(() => {
+    profiles = { decline: jest.fn().mockResolvedValue(undefined) };
     leaving = { remove: jest.fn().mockResolvedValue(undefined) };
     controller = new ProfilesController(
-      {} as unknown as ProfilesService,
+      profiles as unknown as ProfilesService,
       leaving as unknown as LeavingService,
     );
   });
@@ -69,5 +71,40 @@ describe('ProfilesController', () => {
     ).resolves.toBeUndefined();
 
     expect(leaving.remove).toHaveBeenCalledWith(ownerCaller, 'lee');
+  });
+
+  describe('PATCH /profiles/:id/decline', () => {
+    it('needs profiles.decline: the owners hold it, and the admin holds every permission', () => {
+      expect(metadata(METHOD_METADATA, 'decline')).toBe(RequestMethod.PATCH);
+      expect(metadata(PATH_METADATA, 'decline')).toBe(':id/decline');
+      expect(metadata(REQUIRE_PERMISSIONS_KEY, 'decline')).toEqual([
+        'profiles.decline',
+      ]);
+    });
+
+    it('answers 204: the requester is out, there is nothing to return', () => {
+      expect(metadata(HTTP_CODE_METADATA, 'decline')).toBe(204);
+    });
+
+    it('a malformed id is 400 before any query: the id goes through ParseUUIDPipe', () => {
+      const routeArguments = Reflect.getMetadata(
+        ROUTE_ARGS_METADATA,
+        ProfilesController,
+        'decline',
+      ) as Record<string, { data?: string; pipes?: unknown[] }>;
+      const idArgument = Object.values(routeArguments).find(
+        (argument) => argument.data === 'id',
+      );
+
+      expect(idArgument?.pipes).toEqual([ParseUUIDPipe]);
+    });
+
+    it('passes the caller from the token and the id from the path', async () => {
+      await expect(
+        controller.decline(ownerCaller, 'requester-1'),
+      ).resolves.toBeUndefined();
+
+      expect(profiles.decline).toHaveBeenCalledWith(ownerCaller, 'requester-1');
+    });
   });
 });

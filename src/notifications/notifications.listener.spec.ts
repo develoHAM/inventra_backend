@@ -601,6 +601,48 @@ describe('NotificationsListener', () => {
     });
   });
 
+  describe('member.declined', () => {
+    const event = {
+      companyId: 'company-1',
+      memberProfileId: 'requester-1',
+      declinedByProfileId: 'owner-1',
+    };
+
+    it('tells the requester straight by id: their profile is REJECTED now, and only the recipient lookups filter that out', async () => {
+      await listener.handleMemberDeclined(event);
+
+      expect(prisma.company.findUnique).toHaveBeenCalledWith({
+        where: { id: 'company-1' },
+        select: { name: true },
+      });
+      expect(notifications.notifyProfiles).toHaveBeenCalledWith({
+        profileIds: ['requester-1'],
+        excludeProfileId: 'owner-1',
+        eventType: NotificationEvent.MEMBER_DECLINED,
+        message: notificationTemplates.memberDeclined('UPL Co'),
+        data: { companyId: 'company-1' },
+      });
+      expect(notifications.findCompanyOwnerIds).not.toHaveBeenCalled();
+    });
+
+    it('sends nothing when the company no longer exists', async () => {
+      prisma.company.findUnique.mockResolvedValue(null);
+
+      await listener.handleMemberDeclined(event);
+
+      expect(notifications.notifyProfiles).not.toHaveBeenCalled();
+    });
+  });
+
+  describe('memberDeclined template', () => {
+    it('names the company (반려), and says how to ask again', () => {
+      expect(notificationTemplates.memberDeclined('UPL Co')).toEqual({
+        subject: '[Inventra] 가입 요청이 반려되었습니다',
+        body: 'UPL Co 가입 요청이 반려되었습니다. 다시 요청하려면 초대 코드로 가입을 요청해 주세요.',
+      });
+    });
+  });
+
   describe('memberLeft template', () => {
     it.each(['LEFT_COMPANY', 'ACCOUNT_DELETED'] as const)(
       '%s: they left the company',

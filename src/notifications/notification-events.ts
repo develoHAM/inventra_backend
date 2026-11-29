@@ -9,6 +9,7 @@ export const NotificationEvent = {
   MEMBER_ROLE_CHANGED: 'member.roleChanged',
   MEMBER_LEFT: 'member.left',
   MEMBER_REMOVED: 'member.removed',
+  MEMBER_DECLINED: 'member.declined',
   ORDER_CREATED: 'order.created',
   AUDIT_APPLIED: 'audit.applied',
   STOCK_BELOW_TARGET: 'stock.belowTarget',
@@ -70,6 +71,16 @@ export interface MemberRemovedEvent {
   companyId: string;
   memberProfileId: string;
   removedByProfileId: string; // an owner, or the platform admin
+}
+
+/**
+ * A join request was declined: told to the requester, though their profile
+ * is REJECTED by then.
+ */
+export interface MemberDeclinedEvent {
+  companyId: string;
+  memberProfileId: string;
+  declinedByProfileId: string; // an owner, or the platform admin
 }
 
 /** About the sign-in itself, not a company: notified to the account. */

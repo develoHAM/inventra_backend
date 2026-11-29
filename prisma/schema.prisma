@@ -132,10 +132,11 @@ model Profile {
   madeMembershipChanges   MembershipChange[]    @relation("MembershipChangeActor")
 
   @@index([companyId], map: "IDX_profiles_company")
-  // one current profile per person per company: a left (DEACTIVATED) or
-  // deleted profile frees the slot; suspended and rejected ones keep it.
-  // Written as Postgres stores the condition (see UQ_login_methods_local_email).
-  @@unique([accountId, companyId], map: "UQ_profiles_account_company", where: raw("((deleted_at IS NULL) AND (status <> 'DEACTIVATED'::profile_status))"))
+  // one current profile per person per company: a left (DEACTIVATED),
+  // declined (REJECTED) or deleted profile frees the slot, so they can ask
+  // again; a suspended one keeps it. Written as Postgres stores the condition
+  // (`NOT IN (…)` becomes `<> ALL (ARRAY[…])`; see UQ_login_methods_local_email).
+  @@unique([accountId, companyId], map: "UQ_profiles_account_company", where: raw("((deleted_at IS NULL) AND (status <> ALL (ARRAY['DEACTIVATED'::profile_status, 'REJECTED'::profile_status])))"))
   @@map("profiles")
 }
 
@@ -410,6 +411,7 @@ enum MembershipChangeReason {
   ACCOUNT_DELETED
   COMPANY_CLOSED
   AUTO_PROMOTED
+  DECLINED // a join request an owner or the admin said no to
 
   @@map("membership_change_reason")
 }

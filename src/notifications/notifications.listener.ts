@@ -10,6 +10,7 @@ import type {
   CompanyApprovedEvent,
   CompanyRegisteredEvent,
   MemberApprovedEvent,
+  MemberDeclinedEvent,
   MemberJoinRequestedEvent,
   MemberLeftEvent,
   MemberMovedEvent,
@@ -215,6 +216,29 @@ export class NotificationsListener {
       excludeProfileId: event.removedByProfileId,
       eventType: NotificationEvent.MEMBER_REMOVED,
       message: notificationTemplates.memberRemoved(company.name),
+      data: { companyId: event.companyId },
+    });
+  }
+
+  /**
+   * Tells the requester their request was declined. Their profile is
+   * REJECTED by now, so they're named by id (like a removed member).
+   */
+  @OnEvent(NotificationEvent.MEMBER_DECLINED)
+  async handleMemberDeclined(event: MemberDeclinedEvent): Promise<void> {
+    const company = await this.prisma.company.findUnique({
+      where: { id: event.companyId },
+      select: { name: true },
+    });
+    if (!company) {
+      return;
+    }
+
+    await this.notifications.notifyProfiles({
+      profileIds: [event.memberProfileId],
+      excludeProfileId: event.declinedByProfileId,
+      eventType: NotificationEvent.MEMBER_DECLINED,
+      message: notificationTemplates.memberDeclined(company.name),
       data: { companyId: event.companyId },
     });
   }

@@ -21,6 +21,7 @@ import {
 import { NotificationEvent } from '../notifications/notification-events';
 import type {
   MemberApprovedEvent,
+  MemberDeclinedEvent,
   MemberRoleChangedEvent,
 } from '../notifications/notification-events';
 import { decideRoleChange, isMemberRole } from './member-rules';
@@ -73,13 +74,16 @@ export class ProfilesService {
         (caller.roleCode === 'MANAGER' && caller.branchIds.length > 0));
 
     // Hidden unless asked for: people waiting for approval (from anyone who
-    // can't approve them, even when asked), and people who left (unless
-    // ?status= names a status), so someone who left and rejoined shows once.
+    // can't approve them, even when asked), and people who left or were
+    // declined (unless ?status= names a status), so someone who left or was
+    // declined, then rejoined, shows once.
     // ONE NOT with a list: an object can't hold two NOT keys, and a second
     // spread would silently replace the first.
     const hiddenStatuses = [
       ...(canApprove ? [] : [ProfileStatus.PENDING_APPROVAL]),
-      ...(query.status ? [] : [ProfileStatus.DEACTIVATED]),
+      ...(query.status
+        ? []
+        : [ProfileStatus.DEACTIVATED, ProfileStatus.REJECTED]),
     ];
 
     const rows = await this.prisma.profile.findMany({
@@ -261,6 +265,86 @@ export class ProfilesService {
     this.eventEmitter.emit(NotificationEvent.MEMBER_APPROVED, event);
 
     return this.viewOf(target.id);
+  }
+
+  /**
+   * PATCH /profiles/:id/decline: an owner, or the platform admin, says no to
+   * a waiting join request. It becomes REJECTED, which frees its slot
+   * (UQ_profiles_account_company), so the person can ask again later.
+   */
+  async decline(caller: AuthProfile, profileId: string): Promise<void> {
+    // The role, not just the permission: a personal GRANT of profiles.decline
+    // gets a manager past the guard, but never past this. A request has no
+    // branch yet, so a manager's decline couldn't be kept to their own.
+    if (caller.roleCode !== 'OWNER' && caller.roleCode !== 'ADMIN') {
+      throw new ForbiddenException(
+        'Only owners and the admin can decline join requests',
+      );
+    }
+
+    // Scoped to the caller's company (the admin: any company). Another
+    // company's request is 404, never 403.
+    const target = await this.prisma.profile.findFirst({
+      where: {
+        id: profileId,
+        ...this.ownership.scopeToCompany(caller),
+        deletedAt: null,
+      },
+      select: { id: true, companyId: true, status: true, roleId: true },
+    });
+    if (!target || target.companyId === null) {
+      throw new NotFoundException('Member not found');
+    }
+    // A join request: waiting, and no role yet. An approved member is removed
+    // instead; a founder waiting for the admin has the OWNER role.
+    if (
+      target.status !== ProfileStatus.PENDING_APPROVAL ||
+      target.roleId !== null
+    ) {
+      throw new BadRequestException('Only a join request can be declined');
+    }
+    // The target's company, not the caller's: the admin has none. A const
+    // keeps the narrowing (not null) inside the closure below.
+    const companyId = target.companyId;
+
+    await this.prisma.$transaction(async (transaction) => {
+      // The conditions again, at the moment of writing: an approval, another
+      // decline or the requester withdrawing may have got there first.
+      const declined = await transaction.profile.updateMany({
+        where: {
+          id: target.id,
+          status: ProfileStatus.PENDING_APPROVAL,
+          roleId: null, // still a join request, never a waiting founder
+          deletedAt: null,
+        },
+        data: { status: ProfileStatus.REJECTED },
+      });
+      if (declined.count === 0) {
+        throw new ConflictException('This member was just changed; reload');
+      }
+
+      // Who declined it, and when: no role or branch on either side.
+      await this.history.record(transaction, [
+        {
+          companyId: companyId,
+          profileId: target.id,
+          reason: MembershipChangeReason.DECLINED,
+          fromRoleId: null,
+          toRoleId: null,
+          fromCornerId: null,
+          toCornerId: null,
+          changedByProfileId: caller.id,
+        },
+      ]);
+    });
+
+    // Only now, after the commit: never announce a decline that rolled back.
+    const event: MemberDeclinedEvent = {
+      companyId: companyId,
+      memberProfileId: target.id,
+      declinedByProfileId: caller.id,
+    };
+    this.eventEmitter.emit(NotificationEvent.MEMBER_DECLINED, event);
   }
 
   /**

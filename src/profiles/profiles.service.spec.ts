@@ -731,6 +731,153 @@ describe('ProfilesService', () => {
     });
   });
 
+  describe('decline', () => {
+    // A join request: waiting, with no role or branch yet.
+    const requestRow = (overrides: Record<string, unknown> = {}) => ({
+      id: 'requester-1',
+      companyId: 'company-1',
+      status: ProfileStatus.PENDING_APPROVAL,
+      roleId: null,
+      ...overrides,
+    });
+
+    beforeEach(() => {
+      prisma.profile.findFirst.mockResolvedValue(requestRow());
+      history.record.mockImplementation(() => {
+        timeline.push('history');
+        return Promise.resolve();
+      });
+    });
+
+    it('an owner declines a join request in their company: a scoped lookup, one guarded write, one history row, then the event', async () => {
+      await expect(
+        service.decline(owner, 'requester-1'),
+      ).resolves.toBeUndefined();
+
+      expect(prisma.profile.findFirst).toHaveBeenCalledWith({
+        where: { id: 'requester-1', companyId: 'company-1', deletedAt: null },
+        select: { id: true, companyId: true, status: true, roleId: true },
+      });
+      expect(tx.profile.updateMany).toHaveBeenCalledWith({
+        where: {
+          id: 'requester-1',
+          status: ProfileStatus.PENDING_APPROVAL,
+          roleId: null, // still a join request, never a waiting founder
+          deletedAt: null,
+        },
+        data: { status: ProfileStatus.REJECTED },
+      });
+      expect(history.record).toHaveBeenCalledWith(tx, [
+        {
+          companyId: 'company-1',
+          profileId: 'requester-1',
+          reason: MembershipChangeReason.DECLINED,
+          fromRoleId: null,
+          toRoleId: null,
+          fromCornerId: null,
+          toCornerId: null,
+          changedByProfileId: 'owner-1',
+        },
+      ]);
+      expect(eventEmitter.emit).toHaveBeenCalledWith(
+        NotificationEvent.MEMBER_DECLINED,
+        {
+          companyId: 'company-1',
+          memberProfileId: 'requester-1',
+          declinedByProfileId: 'owner-1',
+        },
+      );
+      // the event only after the commit: never announce a decline that rolled back
+      expect(timeline).toEqual(['write', 'history', 'commit', 'emit']);
+    });
+
+    it("the admin declines in any company: the lookup isn't scoped, and the history and event name the request's company", async () => {
+      prisma.profile.findFirst.mockResolvedValue(
+        requestRow({ companyId: 'company-7' }),
+      );
+
+      await service.decline(admin, 'requester-1');
+
+      expect(prisma.profile.findFirst).toHaveBeenCalledWith({
+        where: { id: 'requester-1', deletedAt: null },
+        select: { id: true, companyId: true, status: true, roleId: true },
+      });
+      expect(history.record).toHaveBeenCalledWith(tx, [
+        expect.objectContaining({
+          companyId: 'company-7',
+          changedByProfileId: 'admin-1',
+        }),
+      ]);
+      expect(eventEmitter.emit).toHaveBeenCalledWith(
+        NotificationEvent.MEMBER_DECLINED,
+        {
+          companyId: 'company-7',
+          memberProfileId: 'requester-1',
+          declinedByProfileId: 'admin-1',
+        },
+      );
+    });
+
+    it.each([
+      ['a manager', manager],
+      ['staff', staffCaller],
+    ])(
+      '%s → 403, even holding a personal GRANT of profiles.decline: the role, not just the permission; no query made',
+      async (_label, caller) => {
+        await expect(service.decline(caller, 'requester-1')).rejects.toThrow(
+          new ForbiddenException(
+            'Only owners and the admin can decline join requests',
+          ),
+        );
+        expect(prisma.profile.findFirst).not.toHaveBeenCalled();
+      },
+    );
+
+    it.each([
+      ['no such profile, or one in another company', null],
+      ['a profile with no company (another platform admin)', 'no company'],
+    ])('%s → 404, nothing written', async (_label, kind) => {
+      prisma.profile.findFirst.mockResolvedValue(
+        kind === null ? null : requestRow({ companyId: null }),
+      );
+
+      await expect(service.decline(owner, 'requester-1')).rejects.toThrow(
+        new NotFoundException('Member not found'),
+      );
+      expect(prisma.$transaction).not.toHaveBeenCalled();
+    });
+
+    it.each([
+      [
+        'an approved member (they are removed instead)',
+        { status: ProfileStatus.ACTIVE, roleId: 4 },
+      ],
+      [
+        'a founder waiting for the admin (pending, with the OWNER role)',
+        { roleId: 2 },
+      ],
+      ['a request already declined', { status: ProfileStatus.REJECTED }],
+      ['someone who left', { status: ProfileStatus.DEACTIVATED }],
+    ])('%s → 400, nothing written', async (_label, overrides) => {
+      prisma.profile.findFirst.mockResolvedValue(requestRow(overrides));
+
+      await expect(service.decline(owner, 'requester-1')).rejects.toThrow(
+        new BadRequestException('Only a join request can be declined'),
+      );
+      expect(prisma.$transaction).not.toHaveBeenCalled();
+    });
+
+    it('approved, declined or withdrawn meanwhile (the guarded write counts 0) → 409; no history row, nothing sent', async () => {
+      tx.profile.updateMany.mockResolvedValue({ count: 0 });
+
+      await expect(service.decline(owner, 'requester-1')).rejects.toThrow(
+        new ConflictException('This member was just changed; reload'),
+      );
+      expect(history.record).not.toHaveBeenCalled();
+      expect(eventEmitter.emit).not.toHaveBeenCalled();
+    });
+  });
+
   describe('changeRole', () => {
     const ROLE_IDS: Record<string, number> = { OWNER: 2, MANAGER: 3, STAFF: 4 };
     const ownerRow = (overrides: Record<string, unknown> = {}) =>
@@ -1314,7 +1461,9 @@ describe('ProfilesService', () => {
         where: {
           companyId: 'company-1',
           deletedAt: null,
-          NOT: { status: { in: [ProfileStatus.DEACTIVATED] } }, // people who left
+          NOT: {
+            status: { in: [ProfileStatus.DEACTIVATED, ProfileStatus.REJECTED] },
+          }, // people who left, and declined requests
         },
         select: {
           id: true,
@@ -1382,7 +1531,9 @@ describe('ProfilesService', () => {
       expect(whereSent()).toEqual({
         companyId: 'company-1',
         deletedAt: null,
-        NOT: { status: { in: [ProfileStatus.DEACTIVATED] } }, // people who left
+        NOT: {
+          status: { in: [ProfileStatus.DEACTIVATED, ProfileStatus.REJECTED] },
+        }, // people who left, and declined requests
         branches: {
           some: {
             companyStoreId: 'corner-a',
@@ -1399,7 +1550,9 @@ describe('ProfilesService', () => {
       expect(whereSent()).toEqual({
         companyId: 'company-1',
         deletedAt: null,
-        NOT: { status: { in: [ProfileStatus.DEACTIVATED] } }, // people who left
+        NOT: {
+          status: { in: [ProfileStatus.DEACTIVATED, ProfileStatus.REJECTED] },
+        }, // people who left, and declined requests
         branches: {
           none: { deletedAt: null, companyStore: { deletedAt: null } },
         },
@@ -1412,7 +1565,9 @@ describe('ProfilesService', () => {
       expect(whereSent()).toEqual({
         companyId: 'company-1',
         deletedAt: null,
-        NOT: { status: { in: [ProfileStatus.DEACTIVATED] } }, // people who left
+        NOT: {
+          status: { in: [ProfileStatus.DEACTIVATED, ProfileStatus.REJECTED] },
+        }, // people who left, and declined requests
         role: { code: 'MANAGER' },
       });
     });
@@ -1427,13 +1582,25 @@ describe('ProfilesService', () => {
       });
     });
 
-    it('hides people who left (DEACTIVATED) unless asked for: someone who left and rejoined shows once', async () => {
+    it('hides people who left (DEACTIVATED) and declined requests (REJECTED) unless asked for: someone who left or was declined, then rejoined, shows once', async () => {
       await service.list(owner, {});
 
       expect(whereSent()).toEqual({
         companyId: 'company-1',
         deletedAt: null,
-        NOT: { status: { in: [ProfileStatus.DEACTIVATED] } },
+        NOT: {
+          status: { in: [ProfileStatus.DEACTIVATED, ProfileStatus.REJECTED] },
+        },
+      });
+    });
+
+    it('?status=REJECTED shows the declined requests', async () => {
+      await service.list(owner, { status: ProfileStatus.REJECTED });
+
+      expect(whereSent()).toEqual({
+        companyId: 'company-1',
+        deletedAt: null,
+        status: ProfileStatus.REJECTED,
       });
     });
 
@@ -1544,7 +1711,11 @@ describe('ProfilesService', () => {
           deletedAt: null,
           NOT: {
             status: {
-              in: [ProfileStatus.PENDING_APPROVAL, ProfileStatus.DEACTIVATED],
+              in: [
+                ProfileStatus.PENDING_APPROVAL,
+                ProfileStatus.DEACTIVATED,
+                ProfileStatus.REJECTED,
+              ],
             },
           },
         });
@@ -1572,9 +1743,9 @@ describe('ProfilesService', () => {
       ])('are shown to %s holding profiles.approve', async (_label, caller) => {
         await service.list(caller, {});
 
-        // only the people who left are hidden from them
+        // only the people who left, and declined requests, are hidden from them
         expect(whereSent()).toHaveProperty('NOT', {
-          status: { in: [ProfileStatus.DEACTIVATED] },
+          status: { in: [ProfileStatus.DEACTIVATED, ProfileStatus.REJECTED] },
         });
       });
 
@@ -1585,7 +1756,11 @@ describe('ProfilesService', () => {
 
         expect(whereSent()).toHaveProperty('NOT', {
           status: {
-            in: [ProfileStatus.PENDING_APPROVAL, ProfileStatus.DEACTIVATED],
+            in: [
+              ProfileStatus.PENDING_APPROVAL,
+              ProfileStatus.DEACTIVATED,
+              ProfileStatus.REJECTED,
+            ],
           },
         });
       });
@@ -1596,7 +1771,11 @@ describe('ProfilesService', () => {
 
         expect(whereSent()).toHaveProperty('NOT', {
           status: {
-            in: [ProfileStatus.PENDING_APPROVAL, ProfileStatus.DEACTIVATED],
+            in: [
+              ProfileStatus.PENDING_APPROVAL,
+              ProfileStatus.DEACTIVATED,
+              ProfileStatus.REJECTED,
+            ],
           },
         });
       });
@@ -1608,7 +1787,11 @@ describe('ProfilesService', () => {
 
         expect(whereSent()).toHaveProperty('NOT', {
           status: {
-            in: [ProfileStatus.PENDING_APPROVAL, ProfileStatus.DEACTIVATED],
+            in: [
+              ProfileStatus.PENDING_APPROVAL,
+              ProfileStatus.DEACTIVATED,
+              ProfileStatus.REJECTED,
+            ],
           },
         });
       });

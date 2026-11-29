@@ -1,7 +1,7 @@
 # Declining a Join Request: Design (short)
 
 **Date:** 2026-11-30
-**Status:** approved by the user 2026-11-30 (with the copy changed to 반려).
+**Status:** approved by the user 2026-11-30 (with the copy changed to 반려); **built** 2026-11-30. "As built" at the end lists the deviations.
 **First of three** pieces the user picked, in this order: declining a join request, the business registration certificate (사업자등록증) for the admin's review, changing your phone number.
 
 ## Why
@@ -63,3 +63,10 @@ A join request (someone used the invite code) can only be approved today. Owners
 ## Left to the builder
 
 - The event payload's exact field order.
+
+## As built (2026-11-30)
+
+- **The migration** is `20261129152614_declined_join_requests`, exactly the three statements: `ADD VALUE 'DECLINED'`, `DROP INDEX`, and `CREATE UNIQUE INDEX … WHERE ((deleted_at IS NULL) AND (status <> ALL (ARRAY['DEACTIVATED'::profile_status, 'REJECTED'::profile_status])))`. The schema's `raw(…)` uses that stored form; `pg_indexes` matched it in both databases, and a second `migrate dev` found nothing to change.
+- **A manager is refused by the permissions guard,** with Nest's plain `Forbidden`: only owners hold `profiles.decline`. The service's message (`Only owners and the admin can decline join requests`) is for a manager given the permission personally (a GRANT), which the unit test covers; the e2e checks the 403 alone.
+- **A race's loser isn't always a 409.** If the winner commits before the loser's first read, the loser gets that read's 400, and a withdrawing requester whose request was already declined gets 401 at the guard. So the two race e2e tests check the rule that matters: exactly one succeeds, and the final status is the winner's (`REJECTED`, `ACTIVE` or `DEACTIVATED`).
+- **Tests:** 1426 unit (98 suites, 20 new), 334 e2e (18 suites, 8 new), measured 2026-11-30.

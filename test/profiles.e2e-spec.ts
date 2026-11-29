@@ -5,7 +5,8 @@ import request from 'supertest';
 import { AppModule } from '../src/app.module';
 import { PrismaService } from '../src/prisma/prisma.service';
 import { testPhones } from './helpers/phone';
-import { suiteAccounts } from './helpers/accounts';
+import { joinCompany, suiteAccounts } from './helpers/accounts';
+import type { MemberSetup, OwnerSetup, Session } from './helpers/accounts';
 
 // Members get a contact email proven through Mailpit (a code email, queued
 // and delivered asynchronously), so Jest's 5 s default is too tight.
@@ -1539,6 +1540,213 @@ describe('Members (e2e)', () => {
           throw new Error('the delete went through');
         }),
       ).rejects.toThrow(/foreign key constraint/i);
+    });
+  });
+  describe('declining a join request', () => {
+    // Company 5, its own: an owner, a manager, an approved staff member, and
+    // people asking to join.
+    let owner5: OwnerSetup;
+    let manager5: MemberSetup;
+    let staff5: MemberSetup;
+    let kim5: MemberSetup; // asks, is declined, asks again
+    let kimSession: Session; // Kim's sign-in once the declined request is gone
+
+    const decline = (access: string, profileId: string) =>
+      request(http)
+        .patch(`/profiles/${profileId}/decline`)
+        .set('Authorization', `Bearer ${access}`);
+
+    const listIds = async (access: string, query = '') =>
+      (
+        (
+          await request(http)
+            .get(`/profiles${query}`)
+            .set('Authorization', `Bearer ${access}`)
+            .expect(200)
+        ).body as MemberBody[]
+      ).map((member) => member.id);
+
+    const statusOf = async (profileId: string) =>
+      (await prisma.profile.findUniqueOrThrow({ where: { id: profileId } }))
+        .status;
+
+    beforeAll(async () => {
+      owner5 = await accounts.registerOwner(adminAccess, 5);
+      manager5 = await accounts.registerJoinedMember(
+        owner5.access,
+        owner5.joinCode,
+        'MANAGER',
+        'mgr5',
+      );
+      staff5 = await accounts.registerJoinedMember(
+        owner5.access,
+        owner5.joinCode,
+        'STAFF',
+        'staff5',
+      );
+      // a contact email, so the decline's notification has somewhere to go
+      kim5 = await accounts.pendingMember(owner5.joinCode, 'kim5', {
+        contactEmail: true,
+      });
+    });
+
+    it('a manager → 403; an approved member → 400; a malformed id → 400', async () => {
+      // Refused by the permissions guard: only owners hold profiles.decline.
+      // The service's own message is for a manager given it personally (a
+      // GRANT), which the unit test covers.
+      await decline(manager5.access, kim5.profileId).expect(403);
+
+      const approved = await decline(owner5.access, staff5.profileId).expect(
+        400,
+      );
+      expect(messageOf(approved)).toBe('Only a join request can be declined');
+
+      await decline(owner5.access, 'not-a-uuid').expect(400);
+    });
+
+    it('the owner declines: 204, the request is REJECTED, one DECLINED row by the owner, and the requester is told', async () => {
+      await decline(owner5.access, kim5.profileId).expect(204);
+
+      expect(await statusOf(kim5.profileId)).toBe('REJECTED');
+      const declinedRows = (
+        await prisma.membershipChange.findMany({
+          where: { profileId: kim5.profileId },
+        })
+      ).filter((row) => row.reason === 'DECLINED');
+      expect(declinedRows).toHaveLength(1);
+      expect(declinedRows[0]).toMatchObject({
+        fromRoleId: null,
+        toRoleId: null,
+        fromCompanyStoreId: null,
+        toCompanyStoreId: null,
+        changedByProfileId: owner5.profileId,
+      });
+      await waitFor(() =>
+        prisma.notification.findFirst({
+          where: {
+            recipientProfileId: kim5.profileId,
+            eventType: 'member.declined',
+            body: { contains: 'Members Co 5 가입 요청이 반려되었습니다.' },
+          },
+        }),
+      );
+    });
+
+    it('their session on the declined request: 401; refresh opens no company; switching back → 404; the dropdown no longer lists it', async () => {
+      await request(http)
+        .get('/profiles')
+        .set('Authorization', `Bearer ${kim5.access}`)
+        .expect(401);
+
+      const refreshed = await request(http)
+        .post('/auth/refresh')
+        .send({ refreshToken: kim5.refreshToken })
+        .expect(201);
+      const session = refreshed.body as {
+        accessToken: string;
+        refreshToken: string;
+        profile: unknown;
+      };
+      expect(session.profile).toBeNull();
+      kimSession = {
+        accessToken: session.accessToken,
+        refreshToken: session.refreshToken,
+      };
+
+      await request(http)
+        .post('/auth/switch')
+        .set('Authorization', `Bearer ${kimSession.accessToken}`)
+        .send({
+          refreshToken: kimSession.refreshToken,
+          profileId: kim5.profileId,
+        })
+        .expect(404);
+
+      const companies = await request(http)
+        .get('/me/companies')
+        .set('Authorization', `Bearer ${kimSession.accessToken}`)
+        .expect(200);
+      expect(
+        (companies.body as { profileId: string }[]).map(
+          (company) => company.profileId,
+        ),
+      ).not.toContain(kim5.profileId);
+    });
+
+    it('the member list hides the declined request; ?status=REJECTED shows it', async () => {
+      expect(await listIds(owner5.access)).not.toContain(kim5.profileId);
+      expect(await listIds(owner5.access, '?status=REJECTED')).toContain(
+        kim5.profileId,
+      );
+    });
+
+    it('they ask again with the same code: a fresh request, and the only one from them waiting', async () => {
+      const again = await joinCompany(app, kimSession, owner5.joinCode, 'kim5');
+
+      expect(again.profileId).not.toBe(kim5.profileId);
+      expect(await statusOf(again.profileId)).toBe('PENDING_APPROVAL');
+      expect(await statusOf(kim5.profileId)).toBe('REJECTED'); // the old row stays as it was
+      const waiting = await listIds(owner5.access, '?status=PENDING_APPROVAL');
+      expect(waiting).toContain(again.profileId);
+      expect(waiting).not.toContain(kim5.profileId);
+    });
+
+    it('the admin declines a request in any company', async () => {
+      const lee5 = await accounts.pendingMember(owner5.joinCode, 'lee5');
+
+      await decline(adminAccess, lee5.profileId).expect(204);
+
+      const adminProfileId = (
+        await prisma.profile.findFirstOrThrow({
+          where: { role: { code: 'ADMIN' }, deletedAt: null },
+        })
+      ).id;
+      const row = await prisma.membershipChange.findFirstOrThrow({
+        where: { profileId: lee5.profileId, reason: 'DECLINED' },
+      });
+      expect(row.changedByProfileId).toBe(adminProfileId);
+    });
+
+    // A race's loser isn't always a 409: if the winner committed before the
+    // loser's first read, the loser gets that read's 400, and a withdrawing
+    // requester whose request was already declined gets 401 at the door. The
+    // rule that matters: exactly one succeeds, and the status is the winner's.
+    it('a decline and an approval at the same moment: exactly one wins', async () => {
+      const park5 = await accounts.pendingMember(owner5.joinCode, 'park5');
+      const staffRoleId = await roleIdOf('STAFF');
+
+      const [declined, approved] = await Promise.all([
+        decline(owner5.access, park5.profileId),
+        approve(owner5.access, park5.profileId, staffRoleId, null),
+      ]);
+
+      const succeeded = [declined.status, approved.status].filter(
+        (status) => status < 300,
+      );
+      expect(succeeded).toHaveLength(1);
+      expect(await statusOf(park5.profileId)).toBe(
+        declined.status === 204 ? 'REJECTED' : 'ACTIVE',
+      );
+    });
+
+    it('a decline and the requester withdrawing at the same moment: exactly one wins (Review Focus 1)', async () => {
+      const choi5 = await accounts.pendingMember(owner5.joinCode, 'choi5');
+
+      const [declined, left] = await Promise.all([
+        decline(owner5.access, choi5.profileId),
+        request(http)
+          .post('/profiles/me/leave')
+          .set('Authorization', `Bearer ${choi5.access}`)
+          .send({}),
+      ]);
+
+      const succeeded = [declined.status, left.status].filter(
+        (status) => status < 300,
+      );
+      expect(succeeded).toHaveLength(1);
+      expect(await statusOf(choi5.profileId)).toBe(
+        declined.status === 204 ? 'REJECTED' : 'DEACTIVATED',
+      );
     });
   });
 });

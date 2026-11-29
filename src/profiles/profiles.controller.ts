@@ -68,6 +68,17 @@ export class ProfilesController {
     return this.profiles.changeRole(caller, id, dto);
   }
 
+  /** Say no to a waiting join request: they may ask again later. */
+  @RequirePermissions('profiles.decline')
+  @Patch(':id/decline')
+  @HttpCode(HttpStatus.NO_CONTENT) // the requester is out: nothing to return
+  decline(
+    @CurrentProfile() caller: AuthProfile,
+    @Param('id', ParseUUIDPipe) id: string,
+  ): Promise<void> {
+    return this.profiles.decline(caller, id);
+  }
+
   /** Take someone out of the company: the leave procedure, run by the remover. */
   @RequirePermissions('profiles.remove')
   @Post(':id/remove')

@@ -1,7 +1,7 @@
 # Inventra — Project Status & Handoff
 
 > Living status doc. Read this first when resuming (especially on a different machine).
-> Last updated: 2026-11-29.
+> Last updated: 2026-11-30.
 
 **Inventra** = multi-tenant inventory-management SaaS (Korean concession-store model — companies operate "corners" inside physical stores).
 **Stack:** NestJS 11 · Prisma 7 (driver adapters, client generated to `src/generated/prisma`) · PostgreSQL · Jest + supertest · npm.
@@ -31,7 +31,20 @@
 | Members | **One sign-in, many companies** (membership piece 2 of 3: a profile per company, switching, join/create from inside the app) | ✅ complete (Tasks 1, 1b, 2–7) |
 | Members | **Many branches & leaving** (membership piece 3 of 3: several branches per person, leaving, removal, company closure, account deletion) | ✅ complete (Tasks 1–5) |
 
-## Where we are right now — The platform admin's phone: complete (2026-11-29)
+## Where we are right now — Declining a join request: complete (2026-11-30)
+
+Spec `docs/superpowers/specs/2026-11-30-declining-join-requests-design.md`, plan `docs/superpowers/plans/2026-11-30-declining-join-requests.md` (1 task, native execution). **First of three** pieces the user picked: declining a join request → the business registration certificate (사업자등록증) for the admin's review → changing your phone number.
+
+- **`PATCH /profiles/:id/decline`** (`profiles.decline`, seeded for OWNER; the admin holds every permission) → 204. `ProfilesService.decline`, next to `approve`. Checks, in order: the caller's **role** is OWNER or ADMIN (403 `Only owners and the admin can decline join requests`; a manager without the permission is already refused by the guard with a plain `Forbidden`, so this message is for a personal GRANT) → the request is in the caller's company, the admin any (404 `Member not found`) → it's a **join request**: `PENDING_APPROVAL` with no role (400 `Only a join request can be declined`; an approved member is removed instead, and a founder waiting for the admin has the OWNER role).
+- One transaction: a guarded `updateMany` → `REJECTED` (count 0 → 409 `This member was just changed; reload`) and a **`DECLINED`** history row (no role or branch on either side, `changed_by` = the decliner). After the commit, **`member.declined`** (email + push) to the requester by id: "{company} 가입 요청이 반려되었습니다. 다시 요청하려면 초대 코드로 가입을 요청해 주세요." (반려, the user's wording).
+- **The slot frees:** `UQ_profiles_account_company` no longer counts `REJECTED`, so the person can ask again with the code (a fresh `PENDING_APPROVAL` profile; the declined row stays). The member list hides `REJECTED` by default (`?status=REJECTED` shows them). A `REJECTED` profile can't be opened, so it leaves the requester's dropdown and their session on it gets 401.
+- **Managers can't decline** (the user's call): a request has no branch yet, so a manager's decline couldn't be kept to their own branch.
+- **Migration** `20261129152614_declined_join_requests`: `ADD VALUE 'DECLINED'` to `membership_change_reason`, then the slot index dropped and recreated with `status <> ALL (ARRAY['DEACTIVATED'…, 'REJECTED'…])`, written in the schema exactly as Postgres stores it (checked in `pg_indexes`; a second `migrate dev` found no drift).
+- **1426 unit tests green (98 suites) + 334 e2e green (18 suites)** — both **measured** 2026-11-30 (`Tests: 334 passed, 334 total`, on a database rebuilt from all 32 migrations).
+
+**Next:** the business registration certificate (사업자등록증): an owner uploads it when asking to create a company, and the admin reviews it before approving. It will probably also need the admin to be able to **refuse** a company (today there's only approve). Starts with brainstorming → spec → plan.
+
+## The platform admin's phone: complete (2026-11-29)
 
 Spec `docs/superpowers/specs/2026-11-26-admin-phone-design.md`, plan `docs/superpowers/plans/2026-11-26-admin-phone.md` (2 tasks, native execution).
 
@@ -42,7 +55,7 @@ Spec `docs/superpowers/specs/2026-11-26-admin-phone-design.md`, plan `docs/super
 - The admin still never joins, creates, leaves or deletes (403 each, unchanged).
 - **1406 unit tests green (98 suites) + 326 e2e green (18 suites)** — both **measured** 2026-11-29 (`Tests: 326 passed, 326 total`, on a database rebuilt from all 31 migrations).
 
-**Next:** unchanged: the user's choice (see the next section's "Next").
+**Next (at the time):** the user's choice; they picked three pieces (see the section above).
 
 ## Many branches & leaving (membership piece 3): complete
 
@@ -291,14 +304,15 @@ The DB, secrets, and generated client are **not** in the repo. After `git pull`:
 3. `docker compose up -d` (postgres + redis + **minio** + **mailpit** — MinIO console at `localhost:${MINIO_CONSOLE_PORT}`, Mailpit inbox at `localhost:${MAILPIT_UI_PORT}`). The app and **every** e2e suite need Redis up (BullMQ connects at boot).
 4. `npx prisma generate` (client generates into `src/generated/prisma`, which is gitignored)
 5. `npx prisma migrate deploy` then `npm run seed` (or `npx prisma migrate reset --force` which also seeds via `prisma/seed.ts`). **An existing database whose admin has no phone yet** (anything seeded before 2026-11-29): `20261129131220_accounts_phone_required` fails on the NULL and changes nothing. If the database is otherwise up to date, run `npm run seed` first, then `migrate deploy`. If it's further behind, `migrate deploy` applies the older migrations and stops at this one, marked failed; then `npx prisma migrate resolve --rolled-back 20261129131220_accounts_phone_required`, `npm run seed` (the admin gets its phone), check `SELECT count(*) FROM accounts WHERE phone IS NULL` is 0, and `migrate deploy` again.
-6. `npm test` (unit — 1406 green across 98 suites) and `npm run test:e2e` (18 suites, incl. uploads, CSV·xlsx import/export, notifications via Mailpit, phone verification, account recovery, push, social login, members, accounts and leaving)
+6. `npm test` (unit — 1426 green across 98 suites) and `npm run test:e2e` (18 suites, incl. uploads, CSV·xlsx import/export, notifications via Mailpit, phone verification, account recovery, push, social login, members, accounts and leaving)
 
-Latest migration: `prisma/migrations/20261129131220_accounts_phone_required`. **Keep the `prisma` CLI + `@prisma/client` + `@prisma/adapter-pg` all on the same major (v7); don't bump to the v8 RC.**
+Latest migration: `prisma/migrations/20261129152614_declined_join_requests`. **Keep the `prisma` CLI + `@prisma/client` + `@prisma/adapter-pg` all on the same major (v7); don't bump to the v8 RC.**
 
 ⚠️ **A dev database from before the roles & branches track** (e.g. the other laptop's): `20261107182006_branch_managers` drops `company_stores.manager_user_id` **without copying it** (only this machine's database was checked, and it had no manager links). Before `migrate deploy` there, note each corner's manager, then put them back with `POST /profiles/:id/branches { cornerId }` (the old `PUT /users/:id/branch` is gone).
 
 ## Key references in-repo
-- `docs/superpowers/specs/2026-11-26-admin-phone-design.md` + `docs/superpowers/plans/2026-11-26-admin-phone.md` — the platform admin's phone (latest)
+- `docs/superpowers/specs/2026-11-30-declining-join-requests-design.md` + `docs/superpowers/plans/2026-11-30-declining-join-requests.md` — declining a join request (latest)
+- `docs/superpowers/specs/2026-11-26-admin-phone-design.md` + `docs/superpowers/plans/2026-11-26-admin-phone.md` — the platform admin's phone
 - `docs/superpowers/specs/2026-11-19-many-branches-and-leaving-design.md` + `docs/superpowers/plans/2026-11-19-many-branches-and-leaving.md` — many branches & leaving, membership piece 3
 - `docs/superpowers/specs/2026-11-12-one-sign-in-many-companies-design.md` + `docs/superpowers/plans/2026-11-12-one-sign-in-many-companies.md` — one sign-in, many companies, membership piece 2
 - `docs/superpowers/specs/2026-11-06-roles-and-branches-design.md` + `docs/superpowers/plans/2026-11-06-roles-and-branches.md` — roles & branches, membership piece 1

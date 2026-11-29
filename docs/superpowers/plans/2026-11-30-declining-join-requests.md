@@ -30,7 +30,9 @@
 
 ---
 
-### Task 1: Declining a join request; docs
+### Task 1: Declining a join request; docs — ✅ done (unit 1426, e2e 334, measured 2026-11-30)
+
+**As built:** the code went in before the migration (schema → `prisma generate` → code), so the human's migrate commands ran back to back with Claude's SQL check between them. The first e2e run failed one assertion: a manager is refused by the guard (`Forbidden`), not by the service's message. The test now checks the 403 alone. The race tests check "exactly one wins" instead of "the loser gets 409" (see the spec's As built).
 
 **Files:**
 - Modify: `prisma/schema.prisma` (`MembershipChangeReason` + `DECLINED`; `UQ_profiles_account_company`'s `where: raw(…)`); a new migration `prisma/migrations/<timestamp>_declined_join_requests/`; `prisma/seed.ts` (`profiles.decline`); `src/profiles/profiles.service.ts` (`decline`, the list's hidden statuses); `src/profiles/profiles.controller.ts`; `src/notifications/{notification-events,event-channels,notification-templates,notifications.listener}.ts`

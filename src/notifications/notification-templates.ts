@@ -75,6 +75,11 @@ export const notificationTemplates = {
     subject: '[Inventra] 회사 구성원에서 제외되었습니다',
     body: `${companyName}의 구성원에서 제외되었습니다. 다시 함께하려면 초대 코드로 가입을 요청해 주세요.`,
   }),
+  // 반려, not 거절: a request sent back (the user's wording)
+  memberDeclined: (companyName: string): RenderedMessage => ({
+    subject: '[Inventra] 가입 요청이 반려되었습니다',
+    body: `${companyName} 가입 요청이 반려되었습니다. 다시 요청하려면 초대 코드로 가입을 요청해 주세요.`,
+  }),
   memberRoleChanged: (
     companyName: string,
     roleCode: MemberRoleCode,
