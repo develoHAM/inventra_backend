@@ -31,7 +31,9 @@
 
 ---
 
-### Task 1: `SEED_ADMIN_PHONE` — the admin gets its phone
+### Task 1: `SEED_ADMIN_PHONE` — the admin gets its phone — ✅ done (unit 1408, e2e 326, measured 2026-11-29)
+
+**As built:** the schema uses `z.preprocess(normalizePhone, z.string().regex(KOREAN_MOBILE_PATTERN, …))`, which reuses `normalizePhone` unchanged. `.env.test` already had the user's own `SEED_ADMIN_PHONE` (a valid mobile outside every suite's block), so it was kept, not replaced by `01099000001`. In `.env.example`, the user's commented-out line moved into the Seed section, uncommented, with the user's placeholder. The dev database has no live account besides the admin's, so Step 7 ran against the e2e database (`dotenv -e .env.test`): exit 1 with the message, the admin's phone unchanged. The recovery e2e's HTTP server is now typed (`Parameters<typeof request>[0]`), which took its lint problems from 12 to 4.
 
 **Files:**
 - Modify: `src/config/env.schema.ts:75-77` (the seed block), `prisma/seed.ts:249-290` (step 4), `.env.example:28-29`, `.env.test` (Claude adds the line)

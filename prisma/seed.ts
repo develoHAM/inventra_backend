@@ -2,6 +2,10 @@ import 'dotenv/config';
 import * as argon2 from 'argon2';
 import { PrismaPg } from '@prisma/adapter-pg';
 import { PrismaClient } from '../src/generated/prisma/client';
+import {
+  KOREAN_MOBILE_PATTERN,
+  normalizePhone,
+} from '../src/phone-verification/phone';
 
 const adapter = new PrismaPg({ connectionString: process.env.DATABASE_URL });
 const prisma = new PrismaClient({ adapter });
@@ -253,6 +257,14 @@ async function main() {
   if (!email || !password) {
     throw new Error('SEED_ADMIN_EMAIL and SEED_ADMIN_PASSWORD must be set');
   }
+  // The admin's own mobile (find-ID and password reset use it), checked and
+  // stored exactly as signup's: digits only, 010 + 8 digits.
+  const phone = normalizePhone(process.env.SEED_ADMIN_PHONE);
+  if (typeof phone !== 'string' || !KOREAN_MOBILE_PATTERN.test(phone)) {
+    throw new Error(
+      'SEED_ADMIN_PHONE must be a Korean mobile number (010 + 8 digits)',
+    );
+  }
 
   const adminRole = await prisma.role.findUniqueOrThrow({
     where: { code: 'ADMIN' },
@@ -261,15 +273,47 @@ async function main() {
     where: { email, method: 'local' },
   });
 
+  // One live account per phone (UQ_accounts_phone): refuse a number another
+  // live account holds, before writing anything. A deleted account has freed
+  // its number, and the admin's own account doesn't count.
+  const holder = await prisma.account.findFirst({
+    where: existing
+      ? { phone: phone, deletedAt: null, id: { not: existing.accountId } }
+      : { phone: phone, deletedAt: null },
+    select: { id: true },
+  });
+  if (holder) {
+    throw new Error('SEED_ADMIN_PHONE is already used by another account');
+  }
+
   if (existing) {
-    console.log(`Platform admin already exists (${email}) — skipping.`);
+    // Compared here, not in a where: the admin's phone may still be NULL,
+    // and in SQL `NULL <> '010…'` isn't true, so { phone: { not: phone } }
+    // would match nothing for exactly the admin being fixed.
+    const adminAccount = await prisma.account.findUniqueOrThrow({
+      where: { id: existing.accountId },
+      select: { phone: true },
+    });
+    if (adminAccount.phone === phone) {
+      console.log(
+        `Platform admin already exists (${email}) — phone unchanged.`,
+      );
+    } else {
+      await prisma.account.update({
+        where: { id: existing.accountId },
+        data: { phone: phone },
+      });
+      console.log(
+        `Platform admin already exists (${email}) — phone set from SEED_ADMIN_PHONE.`,
+      );
+    }
   } else {
     const passwordHash = await argon2.hash(password);
-    // The sign-in (no phone: the admin is not a phone signup) with its
-    // password login, and its company-less ADMIN profile.
+    // The sign-in (its phone from SEED_ADMIN_PHONE) with its password login,
+    // and its company-less ADMIN profile.
     await prisma.account.create({
       data: {
-        phone: null,
+        phone: phone,
         loginMethods: {
           create: {
             method: 'local',

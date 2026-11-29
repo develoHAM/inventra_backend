@@ -10,6 +10,7 @@ describe('validateEnv — provider selection and secrets', () => {
     JWT_REFRESH_SECRET: 'b'.repeat(32),
     SEED_ADMIN_EMAIL: 'admin@example.com',
     SEED_ADMIN_PASSWORD: 'password123',
+    SEED_ADMIN_PHONE: '01099000001',
     S3_ENDPOINT: 'http://localhost:9000',
     S3_ACCESS_KEY: 'minio',
     S3_SECRET_KEY: 'minio-secret',
@@ -60,6 +61,29 @@ describe('validateEnv — provider selection and secrets', () => {
     const { PHONE_VERIFIER: _omitted, ...withoutVerifier } = baseEnv;
 
     expect(() => validateEnv(withoutVerifier)).toThrow(/PHONE_VERIFIER/);
+  });
+
+  it("SEED_ADMIN_PHONE is stored as digits: dashes and spaces are stripped, as signup's phone is", () => {
+    const env = validateEnv({ ...baseEnv, SEED_ADMIN_PHONE: '010-9900 0001' });
+
+    expect(env.SEED_ADMIN_PHONE).toBe('01099000001');
+  });
+
+  it('requires SEED_ADMIN_PHONE: the admin finds its ID and resets its password by it', () => {
+    const withoutPhone: Record<string, unknown> = { ...baseEnv };
+    delete withoutPhone.SEED_ADMIN_PHONE;
+
+    expect(() => validateEnv(withoutPhone)).toThrow(/SEED_ADMIN_PHONE/);
+  });
+
+  it.each([
+    ['a landline', '02-123-4567'],
+    ['one digit short', '0109900000'],
+    ['an old 011 number', '011-9900-0001'],
+  ])('SEED_ADMIN_PHONE that is %s (%s) is refused', (_label, phone) => {
+    expect(() => validateEnv({ ...baseEnv, SEED_ADMIN_PHONE: phone })).toThrow(
+      /SEED_ADMIN_PHONE/,
+    );
   });
 
   it('accepts fcm when the service-account path is set', () => {

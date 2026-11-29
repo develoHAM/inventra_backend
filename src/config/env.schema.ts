@@ -1,4 +1,8 @@
 import { z } from 'zod';
+import {
+  KOREAN_MOBILE_PATTERN,
+  normalizePhone,
+} from '../phone-verification/phone';
 
 // Every provider credential the real verifiers need (all four providers ship together).
 const SOCIAL_PROVIDER_ENV = [
@@ -75,6 +79,17 @@ export const envSchema = z
     // -- Seed (initial platform admin) --
     SEED_ADMIN_EMAIL: z.email(),
     SEED_ADMIN_PASSWORD: z.string().min(8),
+    // The admin's own mobile (find-ID and password reset use it), stored as
+    // digits like every phone: '010-1234-5678' → '01012345678'.
+    SEED_ADMIN_PHONE: z.preprocess(
+      normalizePhone,
+      z
+        .string()
+        .regex(
+          KOREAN_MOBILE_PATTERN,
+          'must be a Korean mobile number (010 + 8 digits)',
+        ),
+    ),
     // -- Storage (S3 / MinIO) --
     S3_ENDPOINT: z.url(),
     S3_REGION: z.string().default('us-east-1'),

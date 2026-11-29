@@ -6,6 +6,7 @@ import { AppModule } from '../src/app.module';
 import { NotificationStatus } from '../src/generated/prisma/enums';
 import { PrismaService } from '../src/prisma/prisma.service';
 import { NotificationEvent } from '../src/notifications/notification-events';
+import { maskEmail } from '../src/auth/mask-email';
 import { testPhones, verifiedPhoneToken } from './helpers/phone';
 
 // The reset email is delivered asynchronously (queue + worker): allow polling.
@@ -19,7 +20,8 @@ jest.setTimeout(30_000);
 describe('Account recovery (e2e)', () => {
   let app: INestApplication;
   let prisma: PrismaService;
-  let http: any;
+  // Nest types its HTTP server as any; supertest wants its own type
+  let http: Parameters<typeof request>[0];
 
   const mailpitApi = `http://localhost:${process.env.MAILPIT_UI_PORT ?? 8025}/api/v1`;
   const ownerEmail = 'owner@ar.test';
@@ -81,7 +83,7 @@ describe('Account recovery (e2e)', () => {
     );
     await app.init();
     prisma = app.get(PrismaService);
-    http = app.getHttpServer();
+    http = app.getHttpServer() as Parameters<typeof request>[0];
 
     // an earlier run must not make the Mailpit check pass
     await fetch(
@@ -141,6 +143,34 @@ describe('Account recovery (e2e)', () => {
       const token = await verifiedPhoneToken(app, ownerPhone, 'RESET_PASSWORD');
 
       await findId(ownerPhone, token).expect(400);
+    });
+  });
+
+  describe('the platform admin (its phone comes from SEED_ADMIN_PHONE)', () => {
+    // .env.test's SEED_ADMIN_PHONE: the pretest seeds the admin with it. It
+    // must stay outside every suite's testPhones block (010 + suite + counter).
+    const adminPhone = process.env.SEED_ADMIN_PHONE!;
+    const adminEmail = process.env.SEED_ADMIN_EMAIL!.trim().toLowerCase();
+
+    it('finds its ID by its phone, like every other account', async () => {
+      const token = await verifiedPhoneToken(app, adminPhone, 'FIND_ID');
+
+      const response = await findId(adminPhone, token).expect(200);
+      expect(response.body).toEqual({
+        email: maskEmail(adminEmail),
+        providers: [],
+      });
+    });
+
+    it("its number can't start a signup: one live account per phone", async () => {
+      const response = await request(http)
+        .post('/auth/phone/start')
+        .send({ phone: adminPhone, purpose: 'SIGNUP' })
+        .expect(409);
+
+      expect((response.body as { message: string }).message).toBe(
+        'Phone already registered',
+      );
     });
   });
 
