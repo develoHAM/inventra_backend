@@ -58,14 +58,6 @@ describe('AccountsService', () => {
         service.createAccount(transaction as any, '01012345678'),
       ).resolves.toBeNull();
     });
-
-    it('an account with no phone (the seeded admin) is allowed', async () => {
-      await service.createAccount(transaction as any, null);
-
-      expect(
-        transaction.account.createManyAndReturn.mock.calls[0][0].data,
-      ).toEqual([{ phone: null }]);
-    });
   });
 
   describe('findProfileToOpen', () => {

@@ -892,7 +892,7 @@ describe('Leaving (e2e)', () => {
         .expect(204);
     });
 
-    it('the platform admin → 403: it runs the platform, and has no phone to prove', async () => {
+    it('the platform admin → 403: it runs the platform', async () => {
       const refused = await deleteMe(adminAccess, 'no-phone-to-prove').expect(
         403,
       );

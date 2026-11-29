@@ -1,7 +1,7 @@
 # Inventra — Project Status & Handoff
 
 > Living status doc. Read this first when resuming (especially on a different machine).
-> Last updated: 2026-11-26.
+> Last updated: 2026-11-29.
 
 **Inventra** = multi-tenant inventory-management SaaS (Korean concession-store model — companies operate "corners" inside physical stores).
 **Stack:** NestJS 11 · Prisma 7 (driver adapters, client generated to `src/generated/prisma`) · PostgreSQL · Jest + supertest · npm.
@@ -31,7 +31,20 @@
 | Members | **One sign-in, many companies** (membership piece 2 of 3: a profile per company, switching, join/create from inside the app) | ✅ complete (Tasks 1, 1b, 2–7) |
 | Members | **Many branches & leaving** (membership piece 3 of 3: several branches per person, leaving, removal, company closure, account deletion) | ✅ complete (Tasks 1–5) |
 
-## Where we are right now — Many branches & leaving (membership piece 3): complete
+## Where we are right now — The platform admin's phone: complete (2026-11-29)
+
+Spec `docs/superpowers/specs/2026-11-26-admin-phone-design.md`, plan `docs/superpowers/plans/2026-11-26-admin-phone.md` (2 tasks, native execution).
+
+- **Why:** the seeded admin was the only account without a phone, so find-ID and password reset by phone didn't work for it; and the user wants the same data for every role.
+- **Task 1** (`777d2b8`): a required **`SEED_ADMIN_PHONE`** (env schema: `z.preprocess(normalizePhone, z.string().regex(KOREAN_MOBILE_PATTERN, …))`, so dashes and spaces are stripped as at signup). The seed creates a new admin with it, sets it on an existing admin whose phone differs (compared in code: a `{ not: phone }` filter skips a NULL), and refuses a number another live account holds (`SEED_ADMIN_PHONE is already used by another account`), before writing anything. E2e: the admin finds its ID by phone; its number can't start a signup (409).
+- **Task 2:** **`accounts.phone` is NOT NULL** (migration `20261129131220_accounts_phone_required`, one `SET NOT NULL`). The "no phone" code went: `createAccount(transaction, phone: string)`, `ProfileRow.account.phone` and `ProfileView.phone` are `string` (the member list never answers a null phone), and account deletion has one admin refusal (`isPlatformAdmin`), not two.
+- **An older database** (e.g. the other laptop's): `SET NOT NULL` fails on any NULL phone and changes nothing, so the admin must get its phone first. See "Resume on a new machine", step 5.
+- The admin still never joins, creates, leaves or deletes (403 each, unchanged).
+- **1406 unit tests green (98 suites) + 326 e2e green (18 suites)** — both **measured** 2026-11-29 (`Tests: 326 passed, 326 total`, on a database rebuilt from all 31 migrations).
+
+**Next:** unchanged: the user's choice (see the next section's "Next").
+
+## Many branches & leaving (membership piece 3): complete
 
 Spec `docs/superpowers/specs/2026-11-19-many-branches-and-leaving-design.md` (redesigned with the user 2026-11-21: the role belongs to the person, branches are a list), plan `docs/superpowers/plans/2026-11-19-many-branches-and-leaving.md` (5 tasks, native execution: per task teach → Claude applies the tests first, then the code → the user reviews the diff file by file → a human runs migrate + e2e). "As built" at the end of the spec lists every deviation.
 
@@ -274,18 +287,19 @@ Orders → audits → purchase reservations → cross-cutting concerns → Redis
 ## Resume on a new machine
 The DB, secrets, and generated client are **not** in the repo. After `git pull`:
 1. `npm install`
-2. Recreate the gitignored env files (copy from the other laptop): **`.env`** and **`.env.test`** (both carry the `MINIO_*` + `S3_*` block, `PHONE_VERIFIER`, `PUSH_SENDER`, `SOCIAL_VERIFIER`, `LOGIN_TOKEN_ENCRYPTION_KEY` (32 bytes base64), `VERIFICATION_CODE_SECRET`; with `SOCIAL_VERIFIER=real`, the ten provider vars and the Apple `.p8` file, which is git-ignored). `DATABASE_URL` must **not** include `sslmode=require` for the local container. Keep each file's `MINIO_ROOT_PASSWORD` and `S3_SECRET_KEY` equal — a mismatch triggers `SignatureDoesNotMatch` on boot.
+2. Recreate the gitignored env files (copy from the other laptop): **`.env`** and **`.env.test`** (both carry `SEED_ADMIN_EMAIL`, `SEED_ADMIN_PASSWORD` and `SEED_ADMIN_PHONE` (the admin's own mobile; required since 2026-11-29), the `MINIO_*` + `S3_*` block, `PHONE_VERIFIER`, `PUSH_SENDER`, `SOCIAL_VERIFIER`, `LOGIN_TOKEN_ENCRYPTION_KEY` (32 bytes base64), `VERIFICATION_CODE_SECRET`; with `SOCIAL_VERIFIER=real`, the ten provider vars and the Apple `.p8` file, which is git-ignored). `DATABASE_URL` must **not** include `sslmode=require` for the local container. Keep each file's `MINIO_ROOT_PASSWORD` and `S3_SECRET_KEY` equal — a mismatch triggers `SignatureDoesNotMatch` on boot.
 3. `docker compose up -d` (postgres + redis + **minio** + **mailpit** — MinIO console at `localhost:${MINIO_CONSOLE_PORT}`, Mailpit inbox at `localhost:${MAILPIT_UI_PORT}`). The app and **every** e2e suite need Redis up (BullMQ connects at boot).
 4. `npx prisma generate` (client generates into `src/generated/prisma`, which is gitignored)
-5. `npx prisma migrate deploy` then `npm run seed` (or `npx prisma migrate reset --force` which also seeds via `prisma/seed.ts`)
-6. `npm test` (unit — 1403 green across 98 suites) and `npm run test:e2e` (18 suites, incl. uploads, CSV·xlsx import/export, notifications via Mailpit, phone verification, account recovery, push, social login, members, accounts and leaving)
+5. `npx prisma migrate deploy` then `npm run seed` (or `npx prisma migrate reset --force` which also seeds via `prisma/seed.ts`). **An existing database whose admin has no phone yet** (anything seeded before 2026-11-29): `20261129131220_accounts_phone_required` fails on the NULL and changes nothing. If the database is otherwise up to date, run `npm run seed` first, then `migrate deploy`. If it's further behind, `migrate deploy` applies the older migrations and stops at this one, marked failed; then `npx prisma migrate resolve --rolled-back 20261129131220_accounts_phone_required`, `npm run seed` (the admin gets its phone), check `SELECT count(*) FROM accounts WHERE phone IS NULL` is 0, and `migrate deploy` again.
+6. `npm test` (unit — 1406 green across 98 suites) and `npm run test:e2e` (18 suites, incl. uploads, CSV·xlsx import/export, notifications via Mailpit, phone verification, account recovery, push, social login, members, accounts and leaving)
 
-Latest migration: `prisma/migrations/20261122020212_profile_branches`. **Keep the `prisma` CLI + `@prisma/client` + `@prisma/adapter-pg` all on the same major (v7); don't bump to the v8 RC.**
+Latest migration: `prisma/migrations/20261129131220_accounts_phone_required`. **Keep the `prisma` CLI + `@prisma/client` + `@prisma/adapter-pg` all on the same major (v7); don't bump to the v8 RC.**
 
 ⚠️ **A dev database from before the roles & branches track** (e.g. the other laptop's): `20261107182006_branch_managers` drops `company_stores.manager_user_id` **without copying it** (only this machine's database was checked, and it had no manager links). Before `migrate deploy` there, note each corner's manager, then put them back with `POST /profiles/:id/branches { cornerId }` (the old `PUT /users/:id/branch` is gone).
 
 ## Key references in-repo
-- `docs/superpowers/specs/2026-11-19-many-branches-and-leaving-design.md` + `docs/superpowers/plans/2026-11-19-many-branches-and-leaving.md` — many branches & leaving, membership piece 3 (latest)
+- `docs/superpowers/specs/2026-11-26-admin-phone-design.md` + `docs/superpowers/plans/2026-11-26-admin-phone.md` — the platform admin's phone (latest)
+- `docs/superpowers/specs/2026-11-19-many-branches-and-leaving-design.md` + `docs/superpowers/plans/2026-11-19-many-branches-and-leaving.md` — many branches & leaving, membership piece 3
 - `docs/superpowers/specs/2026-11-12-one-sign-in-many-companies-design.md` + `docs/superpowers/plans/2026-11-12-one-sign-in-many-companies.md` — one sign-in, many companies, membership piece 2
 - `docs/superpowers/specs/2026-11-06-roles-and-branches-design.md` + `docs/superpowers/plans/2026-11-06-roles-and-branches.md` — roles & branches, membership piece 1
 - `docs/superpowers/specs/2026-10-09-social-login-design.md` + `docs/superpowers/plans/2026-10-09-social-login.md` — the social login track

@@ -76,7 +76,9 @@
 - [ ] **Step 8 (human):** `npm run test:e2e 2>&1 | tee e2e.log`. Expected: all green (Claude reads `e2e.log`). The pretest re-seeds with `.env.test`'s number.
 - [ ] **Step 9:** Commit and push: `feat(seed): the platform admin gets a phone (SEED_ADMIN_PHONE)`.
 
-### Task 2: Every account has a phone (`accounts.phone` NOT NULL); docs
+### Task 2: Every account has a phone (`accounts.phone` NOT NULL); docs — ✅ done (unit 1406, e2e 326, measured 2026-11-29)
+
+**As built:** the code and tests changed first (schema → `prisma generate` → code), so the human's two migrate commands ran back to back with Claude's SQL and NULL-count check between them. The migration is `20261129131220_accounts_phone_required`.
 
 **Files:**
 - Modify: `prisma/schema.prisma:71`; a new migration `prisma/migrations/<timestamp>_accounts_phone_required/migration.sql`; `src/accounts/accounts.service.ts:26-36`; `src/profiles/profile-view.ts:14,35`; `src/account-deletion/account-deletion.service.ts:40,63-68`

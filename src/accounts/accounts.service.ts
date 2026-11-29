@@ -25,7 +25,7 @@ export class AccountsService {
    */
   async createAccount(
     transaction: Prisma.TransactionClient,
-    phone: string | null,
+    phone: string,
   ): Promise<string | null> {
     const [created] = await transaction.account.createManyAndReturn({
       data: [{ phone: phone }],

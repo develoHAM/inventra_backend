@@ -1,7 +1,7 @@
 # The Platform Admin's Phone: Design (short)
 
 **Date:** 2026-11-26
-**Status:** approved by the user 2026-11-26. Plan: `docs/superpowers/plans/2026-11-26-admin-phone.md`.
+**Status:** approved by the user 2026-11-26; **built** 2026-11-29 (Tasks 1–2). Plan: `docs/superpowers/plans/2026-11-26-admin-phone.md`. "As built" at the end lists the deviations.
 
 ## Why
 
@@ -59,3 +59,12 @@ The seeded platform admin is the only account without a phone (`accounts.phone` 
 ## Left to the builder
 
 - The exact zod expression, the seed's log wording, and the e2e's made-up number.
+
+## As built (2026-11-29)
+
+- **The env rule** is `z.preprocess(normalizePhone, z.string().regex(KOREAN_MOBILE_PATTERN, …))`: `normalizePhone` (any value in, any value out; non-strings pass through to be refused) is exactly preprocess's shape, so the format lives only in `phone.ts`.
+- **`.env.test`** already had the user's own `SEED_ADMIN_PHONE` (a valid mobile outside every suite's phone block), so it was kept instead of the made-up `01099000001`. In `.env.example`, the user's commented-out line moved into the Seed section, uncommented, with the user's placeholder.
+- **The "taken number" check** ran against the e2e database (`dotenv -e .env.test`), because the dev database has no live account besides the admin's: exit 1 with the message, the admin's phone unchanged.
+- **The migration** is `20261129131220_accounts_phone_required`, exactly one `ALTER TABLE "accounts" ALTER COLUMN "phone" SET NOT NULL;`. It was applied after the seed had given the dev admin its phone (0 accounts without one). STATUS.md documents the order for an older database, including the `migrate resolve --rolled-back` step if `migrate deploy` stops on it.
+- **The member view's `phone` is `string`:** the app never receives a null phone from `GET /profiles`.
+- **Tests:** 1406 unit (98 suites), 326 e2e (18 suites), measured 2026-11-29. Task 1 added 5 unit tests and 2 e2e tests; Task 2 removed the 2 unit tests for a phone-less account.

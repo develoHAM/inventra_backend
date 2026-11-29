@@ -11,7 +11,7 @@ export interface ProfileRow {
   id: string;
   name: string;
   profileImageUrl: string | null; // a storage key, presigned by toView
-  account: { phone: string | null };
+  account: { phone: string };
   contactEmail: string | null;
   status: ProfileStatus;
   createdAt: Date;
@@ -32,7 +32,7 @@ export interface ProfileView {
   id: string;
   name: string;
   profileImageUrl: string | null; // a short-lived presigned URL
-  phone: string | null;
+  phone: string;
   contactEmail: string | null;
   status: ProfileStatus;
   role: { code: string; name: string } | null;

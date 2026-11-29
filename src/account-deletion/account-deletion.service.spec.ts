@@ -45,7 +45,7 @@ describe('AccountDeletionService', () => {
   /** The order things happened in: the lock, each step, the commit, events, disconnects. */
   let timeline: string[];
   /** What the account lock returns: [] when the account is already deleted. */
-  let lockedRows: { phone: string | null }[];
+  let lockedRows: { phone: string }[];
 
   const han: AuthAccount = { accountId: 'account-of-han', profileId: 'han-a' };
   const dto = { phoneVerificationToken: 'raw-phone-token' };
@@ -205,7 +205,7 @@ describe('AccountDeletionService', () => {
     ]);
   });
 
-  it('the platform admin → 403 before anything: it runs the platform, and has no phone to prove', async () => {
+  it('the platform admin → 403 before anything: it runs the platform', async () => {
     accounts.isPlatformAdmin.mockResolvedValue(true);
 
     await expect(service.deleteAccount(han, dto)).rejects.toThrow(
@@ -232,15 +232,6 @@ describe('AccountDeletionService', () => {
       UnauthorizedException,
     );
     expect(timeline).toEqual(['lock account']);
-  });
-
-  it('an account without a phone (only the seeded admin has none) → 403, nothing spent', async () => {
-    lockedRows = [{ phone: null }];
-
-    await expect(service.deleteAccount(han, dto)).rejects.toThrow(
-      new ForbiddenException('The platform admin cannot delete its account'),
-    );
-    expect(phoneVerification.consume).not.toHaveBeenCalled();
   });
 
   it("spends a DELETE_ACCOUNT proof of the account's OWN phone, inside the transaction", async () => {

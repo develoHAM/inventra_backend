@@ -37,7 +37,7 @@ export class AccountDeletionService {
     account: AuthAccount,
     dto: DeleteAccountDto,
   ): Promise<void> {
-    // The platform admin runs the platform, and has no phone to prove.
+    // The platform admin runs the platform: it never deletes itself.
     if (await this.accounts.isPlatformAdmin(account.accountId)) {
       throw new ForbiddenException(
         'The platform admin cannot delete its account',
@@ -59,12 +59,6 @@ export class AccountDeletionService {
         });
         if (!locked) {
           throw new UnauthorizedException(); // deleted since the guard let this request in
-        }
-        if (locked.phone === null) {
-          // only the seeded admin has no phone, and it was refused above
-          throw new ForbiddenException(
-            'The platform admin cannot delete its account',
-          );
         }
 
         // 2. The proof: this account's own phone, for this purpose, once.

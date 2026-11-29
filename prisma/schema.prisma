@@ -68,7 +68,7 @@ enum DevicePlatform {
 /// belong here; each company the person works for has its own Profile.
 model Account {
   id            String    @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
-  phone         String?   @db.VarChar(20) // null only for the seeded platform admin
+  phone         String    @db.VarChar(20) // every account has one, the platform admin included
   lastProfileId String?   @map("last_profile_id") @db.Uuid // the company opened at sign-in
   createdAt     DateTime  @default(now()) @map("created_at") @db.Timestamptz(6)
   updatedAt     DateTime  @default(now()) @updatedAt @map("updated_at") @db.Timestamptz(6)
