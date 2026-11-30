@@ -1,4 +1,15 @@
-import { Body, Controller, Get, Post } from '@nestjs/common';
+import {
+  Body,
+  Controller,
+  FileTypeValidator,
+  Get,
+  MaxFileSizeValidator,
+  ParseFilePipe,
+  Post,
+  UploadedFile,
+  UseInterceptors,
+} from '@nestjs/common';
+import { FileInterceptor } from '@nestjs/platform-express';
 import { AccountRoute } from '../auth/decorators/account-route.decorator';
 import { CurrentAccount } from '../auth/decorators/current-account.decorator';
 import type { AuthAccount } from '../auth/types/auth-account';
@@ -37,12 +48,36 @@ export class AccountsController {
     return this.accountCompanies.join(account, dto);
   }
 
-  /** Register a new company, owned by this account → 201, waiting for the admin. */
+  /**
+   * Register a new company, owned by this account → 201, waiting for the
+   * admin. A form upload: the fields, plus its business registration
+   * certificate (사업자등록증) for the admin to review.
+   */
   @Post('companies')
+  @UseInterceptors(FileInterceptor('certificate'))
   create(
     @CurrentAccount() account: AuthAccount,
     @Body() dto: CreateCompanyDto,
+    @UploadedFile(
+      new ParseFilePipe({
+        // The four allowed types. Keep in step with CERTIFICATE_EXTENSIONS in
+        // account-companies.service.ts, which names the stored file by type.
+        validators: [
+          new MaxFileSizeValidator({ maxSize: 10 * 1024 * 1024 }),
+          // the bytes: a renamed text file is refused, whatever its name says
+          new FileTypeValidator({
+            fileType: /^(image\/(jpeg|png|webp)|application\/pdf)$/,
+          }),
+          // the type the client declares: the stored file's extension comes from it
+          new FileTypeValidator({
+            fileType: /^(image\/(jpeg|png|webp)|application\/pdf)$/,
+            skipMagicNumbersValidation: true,
+          }),
+        ],
+      }),
+    )
+    certificate: Express.Multer.File,
   ): Promise<CompanyProfileView> {
-    return this.accountCompanies.create(account, dto);
+    return this.accountCompanies.create(account, dto, certificate);
   }
 }

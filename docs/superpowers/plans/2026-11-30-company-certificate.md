@@ -43,7 +43,14 @@
 
 ---
 
-### Task 1: The migration; creating with a certificate; approval records `approved_at`
+### Task 1: The migration; creating with a certificate; approval records `approved_at` — ✅ done (unit 1442, e2e 341, measured 2026-11-30)
+
+**As built:**
+- **Two type checks on the file:** the bytes (`FileTypeValidator`) **and** the declared type (the same validator with `skipMagicNumbersValidation: true`). Nest's byte check ignores the declared type, and the stored extension comes from it (`CERTIFICATE_EXTENSIONS` in the service); without the second check, a real PNG declared as `application/octet-stream` would have been stored as `certificate.undefined`. Comments on both sides say to keep the two lists of four in step.
+- **The cleanup** is a `.catch` on `createInTransaction` (the old transaction body, moved into its own method): delete the file quietly, then rethrow the same error.
+- **Review Focus 3** is covered by `leaving.e2e`'s existing "closing is final: its tax ID stays taken (409)" (an approved company that then closed), now creating with the form.
+- `accounts.e2e`'s HTTP server is now typed (`Parameters<typeof request>[0]`), which took its lint problems from 84 to 47.
+- Migration `20261130134945_company_certificates`; the backfill marked 0 companies on the dev database (it had none).
 
 **Files:**
 - Modify:

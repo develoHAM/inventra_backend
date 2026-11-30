@@ -324,7 +324,7 @@ model Store {
 model Company {
   id                String    @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
   name              String    @db.VarChar(100)
-  taxId             String    @unique(map: "UQ_companies_tax_id") @map("tax_id") @db.VarChar(20)
+  taxId             String    @map("tax_id") @db.VarChar(20) // unique while held: see UQ_companies_tax_id
   joinCode          String    @unique(map: "UQ_companies_join_code") @map("join_code") @db.VarChar(30)
   headOfficeAddress String?   @map("head_office_address") @db.VarChar(255)
   description       String?   @db.Text
@@ -335,6 +335,8 @@ model Company {
   updatedAt         DateTime  @default(now()) @updatedAt @map("updated_at") @db.Timestamptz(6)
   deletedAt         DateTime? @map("deleted_at") @db.Timestamptz(6)
   deletedByProfileId   String?   @map("deleted_by_profile_id") @db.Uuid // who closed it
+  approvedAt        DateTime? @map("approved_at") @db.Timestamptz(6) // null while waiting, and for a refused or withdrawn request
+  certificateKey    String?   @map("certificate_key") @db.VarChar(255) // the 사업자등록증 in storage; null only for companies created before it was required
 
   createdByProfile Profile           @relation("CompanyCreator", fields: [createdByProfileId], references: [id])
   deletedByProfile Profile?          @relation("CompanyDeletedBy", fields: [deletedByProfileId], references: [id])
@@ -344,6 +346,11 @@ model Company {
   companyStores     CompanyStore[]
   membershipChanges MembershipChange[]
 
+  // A tax ID is held by a company that is waiting or was ever approved (open
+  // or closed: closing is final). A refused or withdrawn request (deleted,
+  // never approved) frees it, so its owner can apply again. Written as
+  // Postgres stores the condition (see UQ_login_methods_local_email).
+  @@unique([taxId], map: "UQ_companies_tax_id", where: raw("((approved_at IS NOT NULL) OR (deleted_at IS NULL))"))
   @@map("companies")
 }
 
@@ -430,6 +437,7 @@ model MembershipChange {
   fromCompanyStoreId String?                @map("from_company_store_id") @db.Uuid
   toCompanyStoreId   String?                @map("to_company_store_id") @db.Uuid
   changedByProfileId    String?                @map("changed_by_profile_id") @db.Uuid // null = made by the system
+  message            String?                @db.VarChar(500) // a refusal's 반려 사유 (DECLINED rows only), else null
   createdAt          DateTime               @default(now()) @map("created_at") @db.Timestamptz(6)
 
   // History is permanent: a referenced row can't be hard-deleted (soft delete

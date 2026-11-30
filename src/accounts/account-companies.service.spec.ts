@@ -4,6 +4,7 @@ import {
   ForbiddenException,
   HttpException,
   HttpStatus,
+  Logger,
   NotFoundException,
 } from '@nestjs/common';
 import { AccountCompaniesService } from './account-companies.service';
@@ -14,6 +15,7 @@ import {
 import { NotificationEvent } from '../notifications/notification-events';
 import { ProfileStatus } from '../generated/prisma/enums';
 import type { AuthAccount } from '../auth/types/auth-account';
+import type { StorageService } from '../storage/storage.service';
 
 describe('AccountCompaniesService', () => {
   let service: AccountCompaniesService;
@@ -36,6 +38,13 @@ describe('AccountCompaniesService', () => {
   let accounts: { isPlatformAdmin: jest.Mock; toCompanyProfileView: jest.Mock };
   let emailVerification: { consume: jest.Mock };
   let eventEmitter: { emit: jest.Mock };
+  let storage: {
+    putObject: jest.Mock<Promise<void>, [string, Buffer, string]>;
+    deleteObject: jest.Mock<Promise<void>, [string]>;
+  };
+  let warn: jest.SpyInstance;
+  /** Who did what, in order: the upload, the transaction's work, the cleanup. */
+  let timeline: string[];
 
   // a fresh sign-in: no company open yet
   const account: AuthAccount = { accountId: 'account-1', profileId: null };
@@ -106,12 +115,28 @@ describe('AccountCompaniesService', () => {
     };
     emailVerification = { consume: jest.fn().mockResolvedValue(undefined) };
     eventEmitter = { emit: jest.fn() };
+    timeline = [];
+    storage = {
+      putObject: jest.fn<Promise<void>, [string, Buffer, string]>(() => {
+        timeline.push('upload');
+        return Promise.resolve();
+      }),
+      deleteObject: jest.fn<Promise<void>, [string]>(() => {
+        timeline.push('delete upload');
+        return Promise.resolve();
+      }),
+    };
+    warn = jest
+      .spyOn(Logger.prototype, 'warn')
+      .mockImplementation(() => undefined);
 
+    // constructor order: (prisma, accounts, emailVerification, eventEmitter, storage)
     service = new AccountCompaniesService(
       prisma as any,
       accounts as any,
       emailVerification as any,
       eventEmitter as any,
+      storage as unknown as StorageService,
     );
   });
 
@@ -350,20 +375,146 @@ describe('AccountCompaniesService', () => {
       taxId: '123-45-67890',
       ownerName: 'Owner Kim',
     };
+    // The certificate as Multer hands it over (already checked by ParseFilePipe).
+    const certificate = {
+      fieldname: 'certificate',
+      originalname: 'certificate.png',
+      mimetype: 'image/png',
+      size: 9,
+      buffer: Buffer.from('png-bytes'),
+    } as Express.Multer.File;
+    const CERTIFICATE_KEY = /^companies\/([0-9a-f-]{36})\/certificate\.png$/;
 
-    it('the platform admin → 403, and no transaction starts', async () => {
+    /** The key the certificate was stored under, and the company id inside it. */
+    const storedKey = () => {
+      const key = storage.putObject.mock.calls[0][0];
+      const match = CERTIFICATE_KEY.exec(key);
+      if (!match) {
+        throw new Error(`unexpected key: ${key}`);
+      }
+      return { key: key, companyId: match[1] };
+    };
+
+    it('the platform admin → 403: nothing stored, no transaction', async () => {
       accounts.isPlatformAdmin.mockResolvedValue(true);
 
-      await expect(service.create(account, dto)).rejects.toThrow(
+      await expect(service.create(account, dto, certificate)).rejects.toThrow(
         new ForbiddenException(
           'The platform admin cannot join or create companies',
         ),
       );
+      expect(storage.putObject).not.toHaveBeenCalled();
       expect(prisma.$transaction).not.toHaveBeenCalled();
     });
 
+    it('stores the certificate FIRST, outside the transaction, under the new company id: companies/<id>/certificate.png', async () => {
+      prisma.$transaction.mockImplementation(
+        (work: (client: unknown) => unknown) => {
+          timeline.push('transaction');
+          return work(transaction);
+        },
+      );
+
+      await service.create(account, dto, certificate);
+
+      expect(storage.putObject).toHaveBeenCalledWith(
+        expect.stringMatching(CERTIFICATE_KEY),
+        certificate.buffer,
+        'image/png',
+      );
+      expect(timeline).toEqual(['upload', 'transaction']);
+      // the company row is created with that id, and remembers its file
+      const { key, companyId } = storedKey();
+      expect(transaction.company.createManyAndReturn).toHaveBeenCalledWith(
+        expect.objectContaining({
+          data: [
+            expect.objectContaining({ id: companyId, certificateKey: key }),
+          ],
+        }),
+      );
+    });
+
+    it.each([
+      ['image/jpeg', 'jpg'],
+      ['image/webp', 'webp'],
+      ['application/pdf', 'pdf'],
+    ])(
+      'the extension follows the checked type: %s → .%s',
+      async (mimetype, extension) => {
+        await service.create(account, dto, {
+          ...certificate,
+          mimetype: mimetype,
+        });
+
+        expect(storage.putObject).toHaveBeenCalledWith(
+          expect.stringMatching(new RegExp(`/certificate\\.${extension}$`)),
+          certificate.buffer,
+          mimetype,
+        );
+      },
+    );
+
+    it('a successful create keeps the file', async () => {
+      await service.create(account, dto, certificate);
+
+      expect(storage.deleteObject).not.toHaveBeenCalled();
+    });
+
+    describe('the transaction fails: the stored file is deleted, and the SAME error comes out', () => {
+      it.each([
+        [
+          'a taken tax ID',
+          () => transaction.company.createManyAndReturn.mockResolvedValue([]),
+          new ConflictException('Tax ID already registered'),
+        ],
+        [
+          'a company already waiting',
+          () => transaction.profile.count.mockResolvedValue(1),
+          new ConflictException(
+            'You already have a company waiting for approval',
+          ),
+        ],
+        [
+          'a bad email proof',
+          () =>
+            emailVerification.consume.mockRejectedValue(
+              new BadRequestException('Invalid or expired email verification'),
+            ),
+          new BadRequestException('Invalid or expired email verification'),
+        ],
+      ])('%s', async (_label, fail, expected) => {
+        fail();
+
+        await expect(
+          service.create(
+            account,
+            {
+              ...dto,
+              contactEmail: 'kim@newco.com',
+              emailVerificationToken: 'email-token',
+            },
+            certificate,
+          ),
+        ).rejects.toThrow(expected);
+        expect(storage.deleteObject).toHaveBeenCalledWith(storedKey().key);
+        expect(eventEmitter.emit).not.toHaveBeenCalled();
+      });
+
+      it('a failing delete is only logged: the client still sees the real reason (409), not a storage error', async () => {
+        transaction.company.createManyAndReturn.mockResolvedValue([]);
+        storage.deleteObject.mockRejectedValue(new Error('storage down'));
+
+        await expect(service.create(account, dto, certificate)).rejects.toThrow(
+          new ConflictException('Tax ID already registered'),
+        );
+        expect(warn).toHaveBeenCalledWith(
+          expect.stringContaining(storedKey().key),
+        );
+      });
+    });
+
     it('reads the OWNER role and draws a free join code BEFORE the transaction', async () => {
-      await service.create(account, dto);
+      await service.create(account, dto, certificate);
 
       expect(prisma.role.findUniqueOrThrow).toHaveBeenCalledWith({
         where: { code: 'OWNER' },
@@ -378,7 +529,7 @@ describe('AccountCompaniesService', () => {
     });
 
     it("locks the account's row by writing it, THEN counts (Review Focus 5: two creates at once)", async () => {
-      await service.create(account, dto);
+      await service.create(account, dto, certificate);
 
       expect(transaction.account.updateMany).toHaveBeenCalledWith({
         where: { id: 'account-1' },
@@ -390,7 +541,7 @@ describe('AccountCompaniesService', () => {
     });
 
     it("counts this account's live OWNER profiles that are still waiting for approval", async () => {
-      await service.create(account, dto);
+      await service.create(account, dto, certificate);
 
       expect(transaction.profile.count).toHaveBeenCalledWith({
         where: {
@@ -405,7 +556,7 @@ describe('AccountCompaniesService', () => {
     it('a company already waiting → 409, nothing created, no event', async () => {
       transaction.profile.count.mockResolvedValue(1);
 
-      await expect(service.create(account, dto)).rejects.toThrow(
+      await expect(service.create(account, dto, certificate)).rejects.toThrow(
         new ConflictException(
           'You already have a company waiting for approval',
         ),
@@ -416,7 +567,7 @@ describe('AccountCompaniesService', () => {
     });
 
     it('creates the waiting OWNER profile first (no company yet), then the company created by it', async () => {
-      await service.create(account, dto);
+      await service.create(account, dto, certificate);
 
       expect(transaction.profile.create).toHaveBeenCalledWith({
         data: {
@@ -432,9 +583,11 @@ describe('AccountCompaniesService', () => {
       expect(transaction.company.createManyAndReturn).toHaveBeenCalledWith({
         data: [
           {
+            id: storedKey().companyId, // made in code, so the file could be named first
             name: 'New Co',
             taxId: '123-45-67890',
             joinCode: expect.stringMatching(/^\d{8}$/),
+            certificateKey: storedKey().key,
             createdByProfileId: 'profile-new',
           },
         ],
@@ -451,7 +604,7 @@ describe('AccountCompaniesService', () => {
     it('a taken tax ID (nothing inserted) → 409 thrown INSIDE the transaction, so the owner profile rolls back too', async () => {
       transaction.company.createManyAndReturn.mockResolvedValue([]);
 
-      await expect(service.create(account, dto)).rejects.toThrow(
+      await expect(service.create(account, dto, certificate)).rejects.toThrow(
         new ConflictException('Tax ID already registered'),
       );
       // the throw came out of the transaction's work, not after it
@@ -463,7 +616,7 @@ describe('AccountCompaniesService', () => {
     });
 
     it('then points the owner profile at its company, selecting the dropdown entry', async () => {
-      await service.create(account, dto);
+      await service.create(account, dto, certificate);
 
       expect(transaction.profile.update).toHaveBeenCalledWith({
         where: { id: 'profile-new' },
@@ -489,7 +642,7 @@ describe('AccountCompaniesService', () => {
         },
       );
 
-      await service.create(account, dto);
+      await service.create(account, dto, certificate);
 
       expect(eventEmitter.emit).toHaveBeenCalledWith(
         NotificationEvent.COMPANY_REGISTERED,
@@ -498,7 +651,7 @@ describe('AccountCompaniesService', () => {
     });
 
     it('returns the new OWNER profile as a dropdown entry (CompanyProfileView)', async () => {
-      await expect(service.create(account, dto)).resolves.toEqual({
+      await expect(service.create(account, dto, certificate)).resolves.toEqual({
         profileId: 'profile-new',
         view: true,
       });
@@ -512,7 +665,7 @@ describe('AccountCompaniesService', () => {
     });
 
     it('without the pair, no proof is spent', async () => {
-      await service.create(account, dto);
+      await service.create(account, dto, certificate);
 
       expect(emailVerification.consume).not.toHaveBeenCalled();
     });
@@ -525,7 +678,7 @@ describe('AccountCompaniesService', () => {
       };
 
       it('spends it on the transaction AFTER the lock and count, BEFORE the owner profile', async () => {
-        await service.create(account, withProof);
+        await service.create(account, withProof, certificate);
 
         expect(emailVerification.consume).toHaveBeenCalledWith(transaction, {
           token: 'email-token',
@@ -541,7 +694,7 @@ describe('AccountCompaniesService', () => {
       });
 
       it('the owner profile gets that contact email', async () => {
-        await service.create(account, withProof);
+        await service.create(account, withProof, certificate);
 
         expect(transaction.profile.create.mock.calls[0][0].data).toEqual(
           expect.objectContaining({ contactEmail: 'kim@newco.com' }),
@@ -551,9 +704,9 @@ describe('AccountCompaniesService', () => {
       it('a company already waiting → 409 before the proof is spent', async () => {
         transaction.profile.count.mockResolvedValue(1);
 
-        await expect(service.create(account, withProof)).rejects.toThrow(
-          ConflictException,
-        );
+        await expect(
+          service.create(account, withProof, certificate),
+        ).rejects.toThrow(ConflictException);
         expect(emailVerification.consume).not.toHaveBeenCalled();
       });
 
@@ -562,7 +715,9 @@ describe('AccountCompaniesService', () => {
           new BadRequestException('Invalid or expired email verification'),
         );
 
-        await expect(service.create(account, withProof)).rejects.toThrow(
+        await expect(
+          service.create(account, withProof, certificate),
+        ).rejects.toThrow(
           new BadRequestException('Invalid or expired email verification'),
         );
         expect(transaction.profile.create).not.toHaveBeenCalled();
@@ -573,9 +728,9 @@ describe('AccountCompaniesService', () => {
       it('a taken tax ID → 409 thrown inside the transaction: the spent proof rolls back with it', async () => {
         transaction.company.createManyAndReturn.mockResolvedValue([]);
 
-        await expect(service.create(account, withProof)).rejects.toThrow(
-          new ConflictException('Tax ID already registered'),
-        );
+        await expect(
+          service.create(account, withProof, certificate),
+        ).rejects.toThrow(new ConflictException('Tax ID already registered'));
         expect(emailVerification.consume).toHaveBeenCalled();
         await expect(prisma.$transaction.mock.results[0].value).rejects.toThrow(
           ConflictException,

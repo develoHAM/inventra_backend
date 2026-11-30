@@ -1,5 +1,6 @@
 import {
   BadRequestException,
+  ConflictException,
   ForbiddenException,
   Injectable,
   NotFoundException,
@@ -23,28 +24,63 @@ export class CompaniesService {
     private readonly eventEmitter: EventEmitter2,
   ) {}
 
-  /** Platform admin approves a registered company by activating its owner. */
-  async approveCompany(companyId: string) {
-    const owner = await this.prisma.profile.findFirst({
-      where: { companyId: companyId, role: { code: 'OWNER' } },
-    });
-
-    if (!owner) {
-      throw new NotFoundException('Company owner not found');
+  /**
+   * PATCH /companies/:id/approve: the platform admin approves a waiting
+   * company. It records approved_at (from then on its tax ID stays taken,
+   * even if it closes) and activates its owner, in one transaction.
+   */
+  async approveCompany(caller: AuthProfile, companyId: string) {
+    // The role, not just the permission: a personal GRANT of
+    // companies.approve never opens company review to anyone else.
+    if (caller.roleCode !== 'ADMIN') {
+      throw new ForbiddenException(
+        'Only the platform admin can review companies',
+      );
     }
 
-    if (owner.status !== ProfileStatus.PENDING_APPROVAL) {
-      throw new BadRequestException('Owner is not pending approval');
+    const company = await this.prisma.company.findUnique({
+      where: { id: companyId },
+      select: { id: true, approvedAt: true, deletedAt: true },
+    });
+    if (!company) {
+      throw new NotFoundException('Company not found');
+    }
+    // Waiting = never approved, and not refused, withdrawn or closed.
+    if (company.approvedAt !== null || company.deletedAt !== null) {
+      throw new BadRequestException('This company is not waiting for approval');
     }
 
-    const approvedOwner = await this.prisma.profile.update({
-      where: { id: owner.id },
-      data: { status: ProfileStatus.ACTIVE },
-    });
+    const approvedOwner = await this.prisma.$transaction(
+      async (transaction) => {
+        // The check again, at the moment of writing (a refusal or the founder
+        // withdrawing may have got there first). Writing the row also locks it.
+        const approved = await transaction.company.updateMany({
+          where: { id: company.id, approvedAt: null, deletedAt: null },
+          data: { approvedAt: new Date() },
+        });
+        if (approved.count === 0) {
+          throw new ConflictException('This company was just changed; reload');
+        }
 
+        const [owner] = await transaction.profile.updateManyAndReturn({
+          where: {
+            companyId: company.id,
+            role: { code: 'OWNER' },
+            status: ProfileStatus.PENDING_APPROVAL,
+          },
+          data: { status: ProfileStatus.ACTIVE },
+        });
+        if (!owner) {
+          throw new ConflictException('This company was just changed; reload');
+        }
+        return owner;
+      },
+    );
+
+    // Only now, after the commit: never announce an approval that rolled back.
     const event: CompanyApprovedEvent = {
-      companyId: companyId,
-      ownerProfileId: owner.id,
+      companyId: company.id,
+      ownerProfileId: approvedOwner.id,
     };
     this.eventEmitter.emit(NotificationEvent.COMPANY_APPROVED, event);
 

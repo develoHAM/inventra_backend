@@ -4,9 +4,15 @@ import { jest } from '@jest/globals';
 import request from 'supertest';
 import { AppModule } from '../src/app.module';
 import { PrismaService } from '../src/prisma/prisma.service';
+import { StorageService } from '../src/storage/storage.service';
 import { notificationTemplates } from '../src/notifications/notification-templates';
 import { testPhones, verifiedPhone } from './helpers/phone';
-import { joinCompany, suiteAccounts, switchTo } from './helpers/accounts';
+import {
+  CERTIFICATE_PNG,
+  joinCompany,
+  suiteAccounts,
+  switchTo,
+} from './helpers/accounts';
 import type { OwnerSetup, Session } from './helpers/accounts';
 import { clearInbox, emailProof, inbox, waitFor } from './helpers/email';
 
@@ -24,7 +30,8 @@ jest.setTimeout(30_000);
 describe('Join or create a company from a sign-in (e2e)', () => {
   let app: INestApplication;
   let prisma: PrismaService;
-  let http: any;
+  // Nest types its HTTP server as any; supertest wants its own type
+  let http: Parameters<typeof request>[0];
   let adminAccess: string;
 
   const password = 'password123';
@@ -55,19 +62,26 @@ describe('Join or create a company from a sign-in (e2e)', () => {
     };
   };
 
+  /** A form upload: the fields, plus the certificate (a PNG unless given). */
   const createCompany = (
     accessToken: string,
     taxIdNumber: number,
     companyName: string,
-  ) =>
-    request(http)
+    certificate: { bytes: Buffer; filename: string } | null = {
+      bytes: CERTIFICATE_PNG,
+      filename: 'certificate.png',
+    },
+  ) => {
+    const form = request(http)
       .post('/me/companies')
       .set(...auth(accessToken))
-      .send({
-        companyName: companyName,
-        taxId: taxIdOf(taxIdNumber),
-        ownerName: 'Owner One',
-      });
+      .field('companyName', companyName)
+      .field('taxId', taxIdOf(taxIdNumber))
+      .field('ownerName', 'Owner One');
+    return certificate === null
+      ? form
+      : form.attach('certificate', certificate.bytes, certificate.filename);
+  };
 
   const join = (accessToken: string, joinCode: string, name = 'Joiner Lee') =>
     request(http)
@@ -108,7 +122,7 @@ describe('Join or create a company from a sign-in (e2e)', () => {
     );
     await app.init();
     prisma = app.get(PrismaService);
-    http = app.getHttpServer();
+    http = app.getHttpServer() as Parameters<typeof request>[0];
 
     adminAccess = (
       await request(http)
@@ -218,6 +232,104 @@ describe('Join or create a company from a sign-in (e2e)', () => {
           where: { taxId: { in: [taxIdOf(3), taxIdOf(4)] } },
         }),
       ).resolves.toBe(1);
+    });
+  });
+
+  describe('the business registration certificate (사업자등록증)', () => {
+    let applicant: Session;
+
+    const storedObjectExists = (key: string) =>
+      app.get(StorageService).objectExists(key);
+
+    beforeAll(async () => {
+      applicant = await signUp('applicant@accounts.e2e.test');
+    });
+
+    it('the PNG sent with a create is stored, under companies/<id>/certificate.png', async () => {
+      const company = await prisma.company.findUniqueOrThrow({
+        where: { id: companyOneId },
+      });
+
+      expect(company.certificateKey).toBe(
+        `companies/${companyOneId}/certificate.png`,
+      );
+      await expect(storedObjectExists(company.certificateKey!)).resolves.toBe(
+        true,
+      );
+    });
+
+    it('no certificate → 400, and no company is made', async () => {
+      const res = await createCompany(
+        applicant.accessToken,
+        40,
+        'No Paper Co',
+        null,
+      );
+
+      expect(res.status).toBe(400);
+      await expect(
+        prisma.company.count({ where: { taxId: taxIdOf(40) } }),
+      ).resolves.toBe(0);
+    });
+
+    it('a text file named .png → 400: the bytes are checked, not the name (Review Focus 2)', async () => {
+      const res = await createCompany(applicant.accessToken, 41, 'Fake Co', {
+        bytes: Buffer.from('not an image at all'),
+        filename: 'certificate.png',
+      });
+
+      expect(res.status).toBe(400);
+      await expect(
+        prisma.company.count({ where: { taxId: taxIdOf(41) } }),
+      ).resolves.toBe(0);
+    });
+
+    it('a PDF certificate (as 홈택스 issues them) → 201, stored as certificate.pdf', async () => {
+      const pdf = Buffer.from(
+        '%PDF-1.4\n1 0 obj << /Type /Catalog >> endobj\ntrailer << /Root 1 0 R >>\n%%EOF\n',
+      );
+
+      const res = await createCompany(applicant.accessToken, 42, 'Paper Co', {
+        bytes: pdf,
+        filename: 'certificate.pdf',
+      });
+
+      expect(res.status).toBe(201);
+      const company = await prisma.company.findUniqueOrThrow({
+        where: { id: (res.body as { company: { id: string } }).company.id },
+      });
+      expect(company.certificateKey).toBe(
+        `companies/${company.id}/certificate.pdf`,
+      );
+      await expect(storedObjectExists(company.certificateKey!)).resolves.toBe(
+        true,
+      );
+    });
+
+    it('approval recorded approved_at (Accounts Co One, approved in test 5)', async () => {
+      const company = await prisma.company.findUniqueOrThrow({
+        where: { id: companyOneId },
+      });
+
+      expect(company.approvedAt).not.toBeNull();
+    });
+
+    it('approving it again → 400: it is no longer waiting', async () => {
+      const res = await request(http)
+        .patch(`/companies/${companyOneId}/approve`)
+        .set(...auth(adminAccess))
+        .expect(400);
+
+      expect((res.body as { message: string }).message).toBe(
+        'This company is not waiting for approval',
+      );
+    });
+
+    it('a malformed company id → 400 before any query', async () => {
+      await request(http)
+        .patch('/companies/not-a-uuid/approve')
+        .set(...auth(adminAccess))
+        .expect(400);
     });
   });
 
@@ -872,13 +984,12 @@ describe('Join or create a company from a sign-in (e2e)', () => {
       const created = await request(http)
         .post('/me/companies')
         .set(...auth(yoon.accessToken))
-        .send({
-          companyName: 'Upfront Co 33',
-          taxId: taxIdOf(33),
-          ownerName: 'Yoon',
-          contactEmail: yoonContact,
-          emailVerificationToken: proof,
-        })
+        .field('companyName', 'Upfront Co 33')
+        .field('taxId', taxIdOf(33))
+        .field('ownerName', 'Yoon')
+        .field('contactEmail', yoonContact)
+        .field('emailVerificationToken', proof)
+        .attach('certificate', CERTIFICATE_PNG, 'certificate.png')
         .expect(201);
 
       await request(http)

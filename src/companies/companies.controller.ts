@@ -21,8 +21,11 @@ export class CompaniesController {
 
   @RequirePermissions('companies.approve')
   @Patch(':id/approve')
-  approveCompany(@Param('id') id: string) {
-    return this.companiesService.approveCompany(id);
+  approveCompany(
+    @CurrentProfile() caller: AuthProfile,
+    @Param('id', ParseUUIDPipe) id: string,
+  ) {
+    return this.companiesService.approveCompany(caller, id);
   }
 
   // "me" = the caller's own company, taken from the JWT, never from the URL.

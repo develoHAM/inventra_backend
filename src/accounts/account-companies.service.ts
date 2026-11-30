@@ -4,9 +4,11 @@ import {
   HttpException,
   HttpStatus,
   Injectable,
+  Logger,
   NotFoundException,
 } from '@nestjs/common';
 import { EventEmitter2 } from '@nestjs/event-emitter';
+import { randomUUID } from 'node:crypto';
 import { PrismaService } from '../prisma/prisma.service';
 import { Prisma } from '../generated/prisma/client';
 import { ProfileStatus } from '../generated/prisma/enums';
@@ -27,15 +29,31 @@ import {
 import { JoinCompanyDto } from './dto/join-company.dto';
 import { CreateCompanyDto } from './dto/create-company.dto';
 import { ContactEmailProofDto } from './dto/contact-email-proof.dto';
+import { StorageService } from '../storage/storage.service';
+
+/**
+ * The certificate's file extension, from its checked type. Keep in step with
+ * the four types AccountsController's create route allows: a type allowed
+ * there but missing here would be stored as "certificate.undefined".
+ */
+const CERTIFICATE_EXTENSIONS: Record<string, string> = {
+  'image/jpeg': 'jpg',
+  'image/png': 'png',
+  'image/webp': 'webp',
+  'application/pdf': 'pdf',
+};
 
 /** A signed-in account joins or creates companies (each a new profile). */
 @Injectable()
 export class AccountCompaniesService {
+  private readonly logger = new Logger(AccountCompaniesService.name);
+
   constructor(
     private readonly prisma: PrismaService,
     private readonly accounts: AccountsService,
     private readonly emailVerification: EmailVerificationService,
     private readonly eventEmitter: EventEmitter2,
+    private readonly storage: StorageService,
   ) {}
 
   /**
@@ -131,11 +149,13 @@ export class AccountCompaniesService {
    * Register a new company with this account as its PENDING_APPROVAL owner;
    * the platform admin approves it (PATCH /companies/:id/approve). At most
    * one company waiting for approval per account. With a proven contact
-   * email, the company-approved email reaches the owner.
+   * email, the company-approved email reaches the owner. The business
+   * registration certificate is stored for the admin's review.
    */
   async create(
     account: AuthAccount,
     dto: CreateCompanyDto,
+    certificate: Express.Multer.File,
   ): Promise<CompanyProfileView> {
     const { accountId } = account;
     await this.refuseThePlatformAdmin(accountId);
@@ -147,88 +167,132 @@ export class AccountCompaniesService {
     });
     const joinCode = await generateUniqueJoinCode(this.prisma);
 
-    const { profile, companyId } = await this.prisma.$transaction(
-      async (transaction) => {
-        // ① Lock this account's row by writing it, THEN count. Of two
-        // creates at once, the second waits here until the first commits;
-        // its count then sees the first's waiting company → 409.
-        await transaction.account.updateMany({
-          where: { id: accountId },
-          data: { updatedAt: new Date() },
-        });
-        const waiting = await transaction.profile.count({
-          where: {
-            accountId: accountId,
-            deletedAt: null,
-            status: ProfileStatus.PENDING_APPROVAL,
-            role: { code: 'OWNER' },
-          },
-        });
-        if (waiting > 0) {
-          throw new ConflictException(
-            'You already have a company waiting for approval',
-          );
-        }
-
-        // ② The proof (if sent), then the owner profile first (the company
-        // row names its creator)…
-        const contactEmail = await this.spendContactEmailProof(
-          transaction,
-          dto,
-        );
-        const owner = await transaction.profile.create({
-          data: {
-            accountId: accountId,
-            name: dto.ownerName,
-            companyId: null,
-            roleId: ownerRole.id,
-            status: ProfileStatus.PENDING_APPROVAL,
-            contactEmail: contactEmail,
-          },
-          select: { id: true },
-        });
-
-        // …then the company. A taken tax ID inserts nothing; the throw rolls
-        // the owner profile back with it. (A join-code clash would too, but
-        // the code was just checked free, and the unique index backstops it.)
-        const [company] = await transaction.company.createManyAndReturn({
-          data: [
-            {
-              name: dto.companyName,
-              taxId: dto.taxId,
-              joinCode: joinCode,
-              createdByProfileId: owner.id,
-            },
-          ],
-          skipDuplicates: true,
-          select: { id: true },
-        });
-        if (!company) {
-          throw new ConflictException('Tax ID already registered');
-        }
-
-        // ③ Close the loop: the owner profile now belongs to its company.
-        const ownerProfile = await transaction.profile.update({
-          where: { id: owner.id },
-          data: { companyId: company.id },
-          select: {
-            id: true,
-            status: true,
-            name: true,
-            profileImageUrl: true,
-            role: { select: { code: true, name: true } },
-            company: { select: { id: true, name: true } },
-          },
-        });
-        return { profile: ownerProfile, companyId: company.id };
-      },
+    // The certificate goes to storage FIRST, outside the transaction: storage
+    // isn't part of it, and a slow upload must never hold the account lock.
+    // So the company's id is made here, not by Postgres, to name the file.
+    const newCompanyId = randomUUID();
+    const certificateKey = `companies/${newCompanyId}/certificate.${CERTIFICATE_EXTENSIONS[certificate.mimetype]}`;
+    await this.storage.putObject(
+      certificateKey,
+      certificate.buffer,
+      certificate.mimetype,
     );
+
+    const { profile, companyId } = await this.createInTransaction(
+      accountId,
+      dto,
+      ownerRole.id,
+      joinCode,
+      newCompanyId,
+      certificateKey,
+    ).catch(async (error: unknown) => {
+      // A rollback can't undo the upload: remove it by hand, then report the
+      // real reason (a taken tax ID, a company already waiting, a bad proof).
+      await this.deleteCertificateQuietly(certificateKey);
+      throw error;
+    });
 
     // After the commit: never announce a company that rolled back.
     const registered: CompanyRegisteredEvent = { companyId: companyId };
     this.eventEmitter.emit(NotificationEvent.COMPANY_REGISTERED, registered);
 
     return this.accounts.toCompanyProfileView(profile);
+  }
+
+  /** Best-effort: a stray file is better than hiding why the create failed. */
+  private async deleteCertificateQuietly(key: string): Promise<void> {
+    try {
+      await this.storage.deleteObject(key);
+    } catch (error) {
+      const reason = error instanceof Error ? error.message : String(error);
+      this.logger.warn(
+        `Could not delete the certificate ${key} of a failed company create: ${reason}`,
+      );
+    }
+  }
+
+  /** create's transaction: the account lock, the waiting count, the proof, the owner, the company. */
+  private createInTransaction(
+    accountId: string,
+    dto: CreateCompanyDto,
+    ownerRoleId: number,
+    joinCode: string,
+    newCompanyId: string,
+    certificateKey: string,
+  ) {
+    return this.prisma.$transaction(async (transaction) => {
+      // ① Lock this account's row by writing it, THEN count. Of two
+      // creates at once, the second waits here until the first commits;
+      // its count then sees the first's waiting company → 409.
+      await transaction.account.updateMany({
+        where: { id: accountId },
+        data: { updatedAt: new Date() },
+      });
+      const waiting = await transaction.profile.count({
+        where: {
+          accountId: accountId,
+          deletedAt: null,
+          status: ProfileStatus.PENDING_APPROVAL,
+          role: { code: 'OWNER' },
+        },
+      });
+      if (waiting > 0) {
+        throw new ConflictException(
+          'You already have a company waiting for approval',
+        );
+      }
+
+      // ② The proof (if sent), then the owner profile first (the company
+      // row names its creator)…
+      const contactEmail = await this.spendContactEmailProof(transaction, dto);
+      const owner = await transaction.profile.create({
+        data: {
+          accountId: accountId,
+          name: dto.ownerName,
+          companyId: null,
+          roleId: ownerRoleId,
+          status: ProfileStatus.PENDING_APPROVAL,
+          contactEmail: contactEmail,
+        },
+        select: { id: true },
+      });
+
+      // …then the company. A taken tax ID inserts nothing; the throw rolls
+      // the owner profile back with it. (A join-code clash would too, but
+      // the code was just checked free, and the unique index backstops it.)
+      const [company] = await transaction.company.createManyAndReturn({
+        data: [
+          {
+            id: newCompanyId, // the id the certificate's key already names
+            name: dto.companyName,
+            taxId: dto.taxId,
+            joinCode: joinCode,
+            certificateKey: certificateKey,
+            createdByProfileId: owner.id,
+          },
+        ],
+        skipDuplicates: true,
+        select: { id: true },
+      });
+      if (!company) {
+        throw new ConflictException('Tax ID already registered');
+      }
+
+      // ③ Close the loop: the owner profile now belongs to its company.
+      const ownerProfile = await transaction.profile.update({
+        where: { id: owner.id },
+        data: { companyId: company.id },
+        select: {
+          id: true,
+          status: true,
+          name: true,
+          profileImageUrl: true,
+          role: { select: { code: true, name: true } },
+          company: { select: { id: true, name: true } },
+        },
+      });
+      return { profile: ownerProfile, companyId: company.id };
+    });
   }
 
   /**

@@ -112,7 +112,7 @@ describe('Auth & Authorization (e2e)', () => {
 
   it('4. admin approves the company (owner → ACTIVE)', async () => {
     // no endpoint exposes the join code yet — read it straight from the DB
-    const company = await prisma.company.findUnique({
+    const company = await prisma.company.findFirst({
       where: { taxId: owner.taxId },
     });
     companyId = company!.id;

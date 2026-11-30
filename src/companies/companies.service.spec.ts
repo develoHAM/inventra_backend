@@ -1,5 +1,6 @@
 import {
   BadRequestException,
+  ConflictException,
   ForbiddenException,
   NotFoundException,
 } from '@nestjs/common';
@@ -7,6 +8,9 @@ import { CompaniesService } from './companies.service';
 import { AuthProfile } from '../auth/types/auth-profile';
 import { ProfileStatus } from '../generated/prisma/enums';
 import { NotificationEvent } from '../notifications/notification-events';
+
+/** "Some Date": the moment a row was stamped isn't what these tests check. */
+const ANY_DATE: unknown = expect.any(Date);
 
 describe('CompaniesService', () => {
   let service: CompaniesService;
@@ -17,9 +21,16 @@ describe('CompaniesService', () => {
       updateMany: jest.Mock;
     };
     profile: { findFirst: jest.Mock; update: jest.Mock };
+    $transaction: jest.Mock;
+  };
+  let tx: {
+    company: { updateMany: jest.Mock };
+    profile: { updateManyAndReturn: jest.Mock };
   };
   let history: { page: jest.Mock };
   let eventEmitter: { emit: jest.Mock };
+  /** The order things happened in: the writes, the commit, the event. */
+  let timeline: string[];
 
   const owner: AuthProfile = {
     id: 'owner-1',
@@ -42,6 +53,23 @@ describe('CompaniesService', () => {
   };
 
   beforeEach(() => {
+    timeline = [];
+    tx = {
+      company: {
+        updateMany: jest.fn(() => {
+          timeline.push('approve company');
+          return Promise.resolve({ count: 1 });
+        }),
+      },
+      profile: {
+        updateManyAndReturn: jest.fn(() => {
+          timeline.push('activate owner');
+          return Promise.resolve([
+            { id: 'owner-9', status: ProfileStatus.ACTIVE },
+          ]);
+        }),
+      },
+    };
     prisma = {
       company: {
         findFirst: jest.fn().mockResolvedValue({ joinCode: '48291307' }),
@@ -53,11 +81,21 @@ describe('CompaniesService', () => {
         findFirst: jest.fn(),
         update: jest.fn().mockResolvedValue({}),
       },
+      $transaction: jest.fn(async (work: (client: unknown) => unknown) => {
+        const result = await work(tx);
+        timeline.push('commit');
+        return result;
+      }),
     };
     history = {
       page: jest.fn().mockResolvedValue({ items: [], nextCursor: null }),
     };
-    eventEmitter = { emit: jest.fn().mockReturnValue(true) };
+    eventEmitter = {
+      emit: jest.fn(() => {
+        timeline.push('emit');
+        return true;
+      }),
+    };
     // constructor order: (prisma, history, eventEmitter)
     service = new CompaniesService(
       prisma as any,
@@ -134,78 +172,104 @@ describe('CompaniesService', () => {
 
   // moved unchanged from users.service.spec.ts (2026-10-03)
   describe('approveCompany', () => {
-    it('activates the company owner', async () => {
-      prisma.profile.findFirst.mockResolvedValue({
-        id: 'owner-1',
-        status: ProfileStatus.PENDING_APPROVAL,
+    /** A company waiting for the admin, as the read returns it. */
+    const waitingCompany = {
+      id: 'company-9',
+      approvedAt: null,
+      deletedAt: null,
+    };
+
+    beforeEach(() => {
+      prisma.company.findUnique.mockResolvedValue(waitingCompany);
+    });
+
+    it('only the platform admin reviews companies: an owner → 403 before any query, even holding companies.approve', async () => {
+      await expect(service.approveCompany(owner, 'company-9')).rejects.toThrow(
+        new ForbiddenException('Only the platform admin can review companies'),
+      );
+      expect(prisma.company.findUnique).not.toHaveBeenCalled();
+    });
+
+    it('no such company → 404, nothing written', async () => {
+      prisma.company.findUnique.mockResolvedValue(null);
+
+      await expect(service.approveCompany(admin, 'company-9')).rejects.toThrow(
+        new NotFoundException('Company not found'),
+      );
+      expect(prisma.$transaction).not.toHaveBeenCalled();
+    });
+
+    it.each([
+      [
+        'already approved',
+        { approvedAt: new Date('2026-11-01T00:00:00.000Z'), deletedAt: null },
+      ],
+      [
+        'refused, withdrawn or closed',
+        { approvedAt: null, deletedAt: new Date('2026-11-02T00:00:00.000Z') },
+      ],
+    ])('%s → 400, nothing written', async (_label, state) => {
+      prisma.company.findUnique.mockResolvedValue({
+        ...waitingCompany,
+        ...state,
       });
 
-      await service.approveCompany('company-1');
+      await expect(service.approveCompany(admin, 'company-9')).rejects.toThrow(
+        new BadRequestException('This company is not waiting for approval'),
+      );
+      expect(prisma.$transaction).not.toHaveBeenCalled();
+    });
 
-      expect(prisma.profile.findFirst).toHaveBeenCalledWith({
-        where: { companyId: 'company-1', role: { code: 'OWNER' } },
+    it('one transaction: the guarded company write records approved_at, then the waiting owner becomes ACTIVE; then company.approved', async () => {
+      await expect(service.approveCompany(admin, 'company-9')).resolves.toEqual(
+        { id: 'owner-9', status: ProfileStatus.ACTIVE },
+      );
+
+      expect(prisma.company.findUnique).toHaveBeenCalledWith({
+        where: { id: 'company-9' },
+        select: { id: true, approvedAt: true, deletedAt: true },
       });
-      expect(prisma.profile.update).toHaveBeenCalledWith({
-        where: { id: 'owner-1' },
+      // still waiting at the moment of writing: approved, refused or withdrawn
+      // meanwhile → nothing matches
+      expect(tx.company.updateMany).toHaveBeenCalledWith({
+        where: { id: 'company-9', approvedAt: null, deletedAt: null },
+        data: { approvedAt: ANY_DATE },
+      });
+      expect(tx.profile.updateManyAndReturn).toHaveBeenCalledWith({
+        where: {
+          companyId: 'company-9',
+          role: { code: 'OWNER' },
+          status: ProfileStatus.PENDING_APPROVAL,
+        },
         data: { status: ProfileStatus.ACTIVE },
       });
-    });
-
-    it('emits company.approved with the ids, only after the owner is activated', async () => {
-      prisma.profile.findFirst.mockResolvedValue({
-        id: 'owner-1',
-        status: ProfileStatus.PENDING_APPROVAL,
-      });
-      prisma.profile.update.mockResolvedValue({
-        id: 'owner-1',
-        status: ProfileStatus.ACTIVE,
-      });
-
-      const result = await service.approveCompany('company-1');
-
       expect(eventEmitter.emit).toHaveBeenCalledWith(
         NotificationEvent.COMPANY_APPROVED,
-        { companyId: 'company-1', ownerProfileId: 'owner-1' },
+        { companyId: 'company-9', ownerProfileId: 'owner-9' },
       );
-      // emit-after-commit: never announce an approval before it's written
-      expect(prisma.profile.update.mock.invocationCallOrder[0]).toBeLessThan(
-        eventEmitter.emit.mock.invocationCallOrder[0],
-      );
-      // the caller still gets the updated owner back, unchanged by the emit
-      expect(result).toEqual({ id: 'owner-1', status: ProfileStatus.ACTIVE });
+      expect(timeline).toEqual([
+        'approve company',
+        'activate owner',
+        'commit',
+        'emit',
+      ]);
     });
 
-    it('does not emit when the owner update fails', async () => {
-      prisma.profile.findFirst.mockResolvedValue({
-        id: 'owner-1',
-        status: ProfileStatus.PENDING_APPROVAL,
-      });
-      prisma.profile.update.mockRejectedValue(new Error('db down'));
+    it('the company changed in between (the guarded write counts 0) → 409: the owner untouched, nothing announced', async () => {
+      tx.company.updateMany.mockResolvedValue({ count: 0 });
 
-      await expect(service.approveCompany('company-1')).rejects.toThrow(
-        'db down',
+      await expect(service.approveCompany(admin, 'company-9')).rejects.toThrow(
+        new ConflictException('This company was just changed; reload'),
       );
+      expect(tx.profile.updateManyAndReturn).not.toHaveBeenCalled();
       expect(eventEmitter.emit).not.toHaveBeenCalled();
     });
 
-    it('returns 404 when the company has no owner', async () => {
-      prisma.profile.findFirst.mockResolvedValue(null);
+    it('no owner is still waiting (they withdrew in between) → 409, nothing announced', async () => {
+      tx.profile.updateManyAndReturn.mockResolvedValue([]);
 
-      await expect(service.approveCompany('company-x')).rejects.toThrow(
-        NotFoundException,
-      );
-      expect(prisma.profile.update).not.toHaveBeenCalled();
-      expect(eventEmitter.emit).not.toHaveBeenCalled();
-    });
-
-    it('rejects approving an owner who is not PENDING (and emits nothing)', async () => {
-      prisma.profile.findFirst.mockResolvedValue({
-        id: 'owner-1',
-        status: ProfileStatus.ACTIVE,
-      });
-
-      await expect(service.approveCompany('company-1')).rejects.toThrow(
-        BadRequestException,
+      await expect(service.approveCompany(admin, 'company-9')).rejects.toThrow(
+        new ConflictException('This company was just changed; reload'),
       );
       expect(eventEmitter.emit).not.toHaveBeenCalled();
     });

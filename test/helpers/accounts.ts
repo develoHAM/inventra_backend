@@ -44,7 +44,19 @@ export async function signUp(
   return { accessToken: body.accessToken, refreshToken: body.refreshToken };
 }
 
-/** POST /me/companies → a new company and its waiting OWNER profile. */
+/**
+ * A valid 1x1 PNG: the business registration certificate every test company
+ * is created with (its bytes are checked, so it must be a real image).
+ */
+export const CERTIFICATE_PNG = Buffer.from(
+  'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==',
+  'base64',
+);
+
+/**
+ * POST /me/companies → a new company and its waiting OWNER profile. A form
+ * upload: the fields, plus the certificate.
+ */
 export async function createCompany(
   app: INestApplication,
   session: Session,
@@ -53,7 +65,10 @@ export async function createCompany(
   const response = await request(httpOf(app))
     .post('/me/companies')
     .set(...auth(session.accessToken))
-    .send(body)
+    .field('companyName', body.companyName)
+    .field('taxId', body.taxId)
+    .field('ownerName', body.ownerName)
+    .attach('certificate', CERTIFICATE_PNG, 'certificate.png')
     .expect(201);
   const view = response.body as {
     profileId: string;

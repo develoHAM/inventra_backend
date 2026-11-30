@@ -171,7 +171,7 @@ describe('Push notifications (e2e)', () => {
   });
 
   it('company approval reaches the owner by push AND email', async () => {
-    const company = await prisma.company.findUnique({
+    const company = await prisma.company.findFirst({
       where: { taxId: taxId },
     });
     joinCode = company!.joinCode;

@@ -1,5 +1,8 @@
-import { HttpStatus } from '@nestjs/common';
-import { HTTP_CODE_METADATA } from '@nestjs/common/constants';
+import { HttpStatus, ParseUUIDPipe } from '@nestjs/common';
+import {
+  HTTP_CODE_METADATA,
+  ROUTE_ARGS_METADATA,
+} from '@nestjs/common/constants';
 import { CompaniesController } from './companies.controller';
 import { REQUIRE_PERMISSIONS_KEY } from '../authorization/decorators/require-permissions.decorator';
 import { AuthProfile } from '../auth/types/auth-profile';
@@ -31,6 +34,16 @@ describe('CompaniesController', () => {
       REQUIRE_PERMISSIONS_KEY,
       CompaniesController.prototype[method],
     );
+
+  const admin: AuthProfile = {
+    id: 'admin-1',
+    accountId: 'account-of-admin-1',
+    companyId: null,
+    roleId: 1,
+    roleCode: 'ADMIN',
+    branchIds: [],
+    status: ProfileStatus.ACTIVE,
+  };
 
   beforeEach(() => {
     companiesService = {
@@ -73,13 +86,29 @@ describe('CompaniesController', () => {
     expect(companiesService.rotateJoinCode).toHaveBeenCalledWith(manager);
   });
 
-  it('approving a company requires companies.approve and delegates to CompaniesService', async () => {
+  it('approving a company requires companies.approve and passes the caller and the id to CompaniesService', async () => {
     expect(permissionsOf('approveCompany')).toEqual(['companies.approve']);
 
-    await expect(controller.approveCompany('company-1')).resolves.toEqual({
-      id: 'owner-1',
-    });
-    expect(companiesService.approveCompany).toHaveBeenCalledWith('company-1');
+    await expect(
+      controller.approveCompany(admin, 'company-1'),
+    ).resolves.toEqual({ id: 'owner-1' });
+    expect(companiesService.approveCompany).toHaveBeenCalledWith(
+      admin,
+      'company-1',
+    );
+  });
+
+  it('a malformed company id is 400 before any query: approve goes through ParseUUIDPipe', () => {
+    const routeArguments = Reflect.getMetadata(
+      ROUTE_ARGS_METADATA,
+      CompaniesController,
+      'approveCompany',
+    ) as Record<string, { data?: string; pipes?: unknown[] }>;
+    const idArgument = Object.values(routeArguments).find(
+      (argument) => argument.data === 'id',
+    );
+
+    expect(idArgument?.pipes).toEqual([ParseUUIDPipe]);
   });
 
   it('the company history requires companies.read and passes caller, id and query through', async () => {

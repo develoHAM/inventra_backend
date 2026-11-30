@@ -7,6 +7,7 @@ import { PrismaService } from '../src/prisma/prisma.service';
 import { FakeSocialVerifier } from '../src/social-auth/verifiers/fake.verifier';
 import { testPhones, verifiedPhoneToken } from './helpers/phone';
 import {
+  CERTIFICATE_PNG,
   joinCompany,
   signUp,
   suiteAccounts,
@@ -610,15 +611,16 @@ describe('Leaving (e2e)', () => {
         .expect(404);
     });
 
+    // Leaving Co 5 was approved before it closed, so the tax-ID index still
+    // counts it (approved_at is set): the certificate piece's Review Focus 3.
     it('closing is final: its tax ID stays taken (409)', async () => {
       const refused = await request(http)
         .post('/me/companies')
         .set(...auth(latecomer.accessToken))
-        .send({
-          companyName: 'Leaving Co 5 again',
-          taxId: taxIdOf(5),
-          ownerName: 'Late Five',
-        })
+        .field('companyName', 'Leaving Co 5 again')
+        .field('taxId', taxIdOf(5))
+        .field('ownerName', 'Late Five')
+        .attach('certificate', CERTIFICATE_PNG, 'certificate.png')
         .expect(409);
       expect(messageOf(refused)).toBe('Tax ID already registered');
     });

@@ -244,7 +244,7 @@ describe('Notifications (e2e)', () => {
     });
 
     it('member.joinRequested emails the owner; member.approved emails the member', async () => {
-      const company = await prisma.company.findUnique({
+      const company = await prisma.company.findFirst({
         where: { taxId: taxId },
       });
       const session = await signUp(app, nextPhone, {
