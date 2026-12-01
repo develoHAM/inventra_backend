@@ -8,6 +8,7 @@ import { NotificationEvent } from './notification-events';
 import type {
   AuditAppliedEvent,
   CompanyApprovedEvent,
+  CompanyRefusedEvent,
   CompanyRegisteredEvent,
   MemberApprovedEvent,
   MemberDeclinedEvent,
@@ -56,6 +57,29 @@ export class NotificationsListener {
       profileIds: [event.ownerProfileId],
       eventType: NotificationEvent.COMPANY_APPROVED,
       message: notificationTemplates.companyApproved(company.name),
+      data: { companyId: event.companyId },
+    });
+  }
+
+  /**
+   * Tells the founder their company request was refused (반려). Their
+   * profile is REJECTED by now, so they're named by id.
+   */
+  @OnEvent(NotificationEvent.COMPANY_REFUSED)
+  async handleCompanyRefused(event: CompanyRefusedEvent): Promise<void> {
+    const company = await this.prisma.company.findUnique({
+      where: { id: event.companyId },
+      select: { name: true },
+    });
+    if (!company) {
+      return;
+    }
+
+    await this.notifications.notifyProfiles({
+      profileIds: [event.ownerProfileId],
+      excludeProfileId: event.refusedByProfileId,
+      eventType: NotificationEvent.COMPANY_REFUSED,
+      message: notificationTemplates.companyRefused(company.name, event.reason),
       data: { companyId: event.companyId },
     });
   }

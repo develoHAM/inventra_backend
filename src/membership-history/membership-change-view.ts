@@ -11,6 +11,7 @@ export interface MembershipChangeRow {
   toRole: { code: string; name: string } | null;
   fromCompanyStore: { id: string; name: string } | null;
   toCompanyStore: { id: string; name: string } | null;
+  message: string | null;
 }
 
 /** One history entry as the API returns it. */
@@ -24,6 +25,7 @@ export interface MembershipChangeView {
   toRole: { code: string; name: string } | null;
   fromBranch: { id: string; name: string } | null;
   toBranch: { id: string; name: string } | null;
+  message: string | null; // a refusal's 반려 사유; null on every other entry
 }
 
 /** One page of history, newest first. */
@@ -48,5 +50,6 @@ export function toMembershipChangeView(
     toRole: row.toRole,
     fromBranch: row.fromCompanyStore,
     toBranch: row.toCompanyStore,
+    message: row.message,
   };
 }

@@ -333,6 +333,190 @@ describe('Join or create a company from a sign-in (e2e)', () => {
     });
   });
 
+  describe("the admin's review: the waiting list, and refusal (반려)", () => {
+    const domain = 'review.accounts.e2e.test';
+    const reason = '사업자등록증의 사업자등록번호가 입력하신 번호와 다릅니다.';
+    let reviewee: Session;
+    let revieweeCompanyId: string;
+    let revieweeProfileId: string;
+    let revieweeCompanySession: Session; // the waiting company open in it
+    // a non-admin with a company open: its own owner, so no shared session's
+    // refresh token gets spent (a switch rotates it)
+    let bystander: OwnerSetup;
+
+    type WaitingBody = {
+      id: string;
+      name: string;
+      taxId: string;
+      ownerName: string;
+      certificateUrl: string | null;
+    };
+
+    const waitingList = async (access: string) =>
+      (
+        await request(http)
+          .get('/companies/waiting')
+          .set(...auth(access))
+          .expect(200)
+      ).body as WaitingBody[];
+
+    const refuse = (access: string, companyId: string, body: object = {}) =>
+      request(http)
+        .patch(`/companies/${companyId}/refuse`)
+        .set(...auth(access))
+        .send(body);
+
+    beforeAll(async () => {
+      // a proven contact email, so the refusal's email has somewhere to go
+      reviewee = await signUp(`reviewee@${domain}`);
+      const proof = await emailProof(app, `reviewee@${domain}`);
+      const created = await request(http)
+        .post('/me/companies')
+        .set(...auth(reviewee.accessToken))
+        .field('companyName', 'Reviewed Co')
+        .field('taxId', taxIdOf(43))
+        .field('ownerName', 'Reviewee')
+        .field('contactEmail', `reviewee@${domain}`)
+        .field('emailVerificationToken', proof)
+        .attach('certificate', CERTIFICATE_PNG, 'certificate.png')
+        .expect(201);
+      const body = created.body as {
+        profileId: string;
+        company: { id: string };
+      };
+      revieweeCompanyId = body.company.id;
+      revieweeProfileId = body.profileId;
+      revieweeCompanySession = await switchTo(app, reviewee, revieweeProfileId);
+      bystander = await suiteAccounts(app, {
+        nextPhone: nextPhone,
+        emailDomain: domain,
+        taxIdOf: taxIdOf, // 45: unused elsewhere
+        companyNameOf: (n) => `Bystander Co ${n}`,
+      }).registerOwner(adminAccess, 45);
+    });
+
+    it('the admin sees the waiting company, with a link that downloads exactly its certificate', async () => {
+      const row = (await waitingList(adminAccess)).find(
+        (company) => company.id === revieweeCompanyId,
+      );
+
+      expect(row).toMatchObject({
+        name: 'Reviewed Co',
+        taxId: taxIdOf(43),
+        ownerName: 'Reviewee',
+      });
+      const download = await fetch(row!.certificateUrl!);
+      expect(download.status).toBe(200);
+      expect(Buffer.from(await download.arrayBuffer())).toEqual(
+        CERTIFICATE_PNG,
+      );
+    });
+
+    it('a non-admin can neither list nor refuse (403)', async () => {
+      await request(http)
+        .get('/companies/waiting')
+        .set(...auth(bystander.access))
+        .expect(403);
+      await refuse(bystander.access, revieweeCompanyId).expect(403);
+    });
+
+    it('a 501-character message → 400, nothing refused', async () => {
+      await refuse(adminAccess, revieweeCompanyId, {
+        reason: '가'.repeat(501),
+      }).expect(400);
+
+      const company = await prisma.company.findUniqueOrThrow({
+        where: { id: revieweeCompanyId },
+      });
+      expect(company.deletedAt).toBeNull();
+    });
+
+    it('the admin refuses it with a message → 204: REJECTED, a DECLINED row holding the message, the file gone', async () => {
+      const { certificateKey } = await prisma.company.findUniqueOrThrow({
+        where: { id: revieweeCompanyId },
+      });
+
+      await refuse(adminAccess, revieweeCompanyId, { reason: reason }).expect(
+        204,
+      );
+
+      const company = await prisma.company.findUniqueOrThrow({
+        where: { id: revieweeCompanyId },
+      });
+      expect(company.deletedAt).not.toBeNull();
+      expect(company.approvedAt).toBeNull();
+      const founder = await prisma.profile.findUniqueOrThrow({
+        where: { id: revieweeProfileId },
+      });
+      expect(founder.status).toBe('REJECTED');
+      const declined = await prisma.membershipChange.findFirstOrThrow({
+        where: { profileId: revieweeProfileId, reason: 'DECLINED' },
+      });
+      expect(declined.message).toBe(reason);
+      await expect(
+        app.get(StorageService).objectExists(certificateKey!),
+      ).resolves.toBe(false);
+      expect(
+        (await waitingList(adminAccess)).map((row) => row.id),
+      ).not.toContain(revieweeCompanyId);
+    });
+
+    it('the founder is told, with the 반려 사유, and their session on the refused request gets 401', async () => {
+      await waitFor(() =>
+        prisma.notification.findFirst({
+          where: {
+            recipientProfileId: revieweeProfileId,
+            eventType: 'company.refused',
+            body: { contains: `반려 사유: ${reason}` },
+          },
+        }),
+      );
+      await request(http)
+        .patch('/profiles/me')
+        .set(...auth(revieweeCompanySession.accessToken))
+        .send({ name: 'Still Me' })
+        .expect(401);
+    });
+
+    it('the same account asks again with the same tax ID → 201: a refused request frees its number', async () => {
+      const again = await createCompany(
+        reviewee.accessToken,
+        43,
+        'Reviewed Co, second try',
+      );
+
+      expect(again.status).toBe(201);
+    });
+
+    it('approve and refuse at the same moment: exactly one wins', async () => {
+      const racer = await signUp(`review-racer@${domain}`);
+      const created = await createCompany(
+        racer.accessToken,
+        44,
+        'Race Review Co',
+      );
+      const companyId = (created.body as { company: { id: string } }).company
+        .id;
+
+      const [approved, refused] = await Promise.all([
+        request(http)
+          .patch(`/companies/${companyId}/approve`)
+          .set(...auth(adminAccess)),
+        refuse(adminAccess, companyId),
+      ]);
+
+      const succeeded = [approved.status, refused.status].filter(
+        (status) => status < 300,
+      );
+      expect(succeeded).toHaveLength(1);
+      const company = await prisma.company.findUniqueOrThrow({
+        where: { id: companyId },
+      });
+      // never both: approved and open, or refused (deleted, never approved)
+      expect(company.approvedAt !== null).toBe(company.deletedAt === null);
+    });
+  });
+
   describe('joining a company', () => {
     let joiner: { accessToken: string; refreshToken: string };
     let joinedProfileId: string;

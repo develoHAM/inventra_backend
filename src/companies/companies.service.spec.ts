@@ -2,12 +2,17 @@ import {
   BadRequestException,
   ConflictException,
   ForbiddenException,
+  Logger,
   NotFoundException,
 } from '@nestjs/common';
 import { CompaniesService } from './companies.service';
 import { AuthProfile } from '../auth/types/auth-profile';
-import { ProfileStatus } from '../generated/prisma/enums';
+import {
+  MembershipChangeReason,
+  ProfileStatus,
+} from '../generated/prisma/enums';
 import { NotificationEvent } from '../notifications/notification-events';
+import type { StorageService } from '../storage/storage.service';
 
 /** "Some Date": the moment a row was stamped isn't what these tests check. */
 const ANY_DATE: unknown = expect.any(Date);
@@ -18,6 +23,7 @@ describe('CompaniesService', () => {
     company: {
       findFirst: jest.Mock;
       findUnique: jest.Mock;
+      findMany: jest.Mock;
       updateMany: jest.Mock;
     };
     profile: { findFirst: jest.Mock; update: jest.Mock };
@@ -27,8 +33,10 @@ describe('CompaniesService', () => {
     company: { updateMany: jest.Mock };
     profile: { updateManyAndReturn: jest.Mock };
   };
-  let history: { page: jest.Mock };
+  let history: { page: jest.Mock; record: jest.Mock };
   let eventEmitter: { emit: jest.Mock };
+  let storage: { presignGetUrl: jest.Mock; deleteObject: jest.Mock };
+  let warn: jest.SpyInstance;
   /** The order things happened in: the writes, the commit, the event. */
   let timeline: string[];
 
@@ -75,6 +83,7 @@ describe('CompaniesService', () => {
         findFirst: jest.fn().mockResolvedValue({ joinCode: '48291307' }),
         // null = "no company uses this code" (the uniqueness check)
         findUnique: jest.fn().mockResolvedValue(null),
+        findMany: jest.fn().mockResolvedValue([]),
         updateMany: jest.fn().mockResolvedValue({ count: 1 }),
       },
       profile: {
@@ -89,19 +98,41 @@ describe('CompaniesService', () => {
     };
     history = {
       page: jest.fn().mockResolvedValue({ items: [], nextCursor: null }),
+      record: jest.fn(() => {
+        timeline.push('history');
+        return Promise.resolve();
+      }),
     };
+    storage = {
+      // presigning is local signing: a link per key, no network call
+      presignGetUrl: jest.fn((key: string) =>
+        Promise.resolve(`https://storage.test/${key}?signed`),
+      ),
+      deleteObject: jest.fn(() => {
+        timeline.push('delete certificate');
+        return Promise.resolve();
+      }),
+    };
+    warn = jest
+      .spyOn(Logger.prototype, 'warn')
+      .mockImplementation(() => undefined);
     eventEmitter = {
       emit: jest.fn(() => {
         timeline.push('emit');
         return true;
       }),
     };
-    // constructor order: (prisma, history, eventEmitter)
+    // constructor order: (prisma, history, eventEmitter, storage)
     service = new CompaniesService(
       prisma as any,
       history as any,
       eventEmitter as any,
+      storage as unknown as StorageService,
     );
+  });
+
+  afterEach(() => {
+    jest.restoreAllMocks();
   });
 
   describe('getJoinCode', () => {
@@ -272,6 +303,247 @@ describe('CompaniesService', () => {
         new ConflictException('This company was just changed; reload'),
       );
       expect(eventEmitter.emit).not.toHaveBeenCalled();
+    });
+  });
+
+  describe('listWaiting', () => {
+    /** Waiting companies as the query returns them, oldest first. */
+    const waitingRows = [
+      {
+        id: 'company-7',
+        name: 'Seven Co',
+        taxId: '777-77-77777',
+        createdAt: new Date('2026-11-01T00:00:00.000Z'),
+        certificateKey: 'companies/company-7/certificate.png',
+        profiles: [{ name: 'Founder Seven' }],
+      },
+      {
+        // from before certificates were required
+        id: 'company-8',
+        name: 'Eight Co',
+        taxId: '888-88-88888',
+        createdAt: new Date('2026-11-02T00:00:00.000Z'),
+        certificateKey: null,
+        profiles: [{ name: 'Founder Eight' }],
+      },
+    ];
+
+    it('only the platform admin: an owner → 403 before any query', async () => {
+      await expect(service.listWaiting(owner)).rejects.toThrow(
+        new ForbiddenException('Only the platform admin can review companies'),
+      );
+      expect(prisma.company.findMany).not.toHaveBeenCalled();
+    });
+
+    it('waiting = not approved, not deleted; oldest first; the founder named in the same query', async () => {
+      await service.listWaiting(admin);
+
+      expect(prisma.company.findMany).toHaveBeenCalledWith({
+        where: { approvedAt: null, deletedAt: null },
+        orderBy: { createdAt: 'asc' },
+        select: {
+          id: true,
+          name: true,
+          taxId: true,
+          createdAt: true,
+          certificateKey: true,
+          profiles: {
+            where: { role: { code: 'OWNER' } },
+            select: { name: true },
+            take: 1,
+          },
+        },
+      });
+    });
+
+    it('each row: a short-lived link to its certificate, or null for a company from before certificates', async () => {
+      prisma.company.findMany.mockResolvedValue(waitingRows);
+
+      await expect(service.listWaiting(admin)).resolves.toEqual([
+        {
+          id: 'company-7',
+          name: 'Seven Co',
+          taxId: '777-77-77777',
+          ownerName: 'Founder Seven',
+          createdAt: new Date('2026-11-01T00:00:00.000Z'),
+          certificateUrl:
+            'https://storage.test/companies/company-7/certificate.png?signed',
+        },
+        {
+          id: 'company-8',
+          name: 'Eight Co',
+          taxId: '888-88-88888',
+          ownerName: 'Founder Eight',
+          createdAt: new Date('2026-11-02T00:00:00.000Z'),
+          certificateUrl: null,
+        },
+      ]);
+      expect(storage.presignGetUrl).toHaveBeenCalledTimes(1);
+    });
+  });
+
+  describe('refuse', () => {
+    /** A company waiting for the admin, as the read returns it. */
+    const waitingCompany = {
+      id: 'company-9',
+      approvedAt: null,
+      deletedAt: null,
+      certificateKey: 'companies/company-9/certificate.pdf',
+    };
+    const REASON = '사업자등록번호가 입력하신 번호와 다릅니다.';
+
+    beforeEach(() => {
+      prisma.company.findUnique.mockResolvedValue(waitingCompany);
+      tx.company.updateMany.mockImplementation(() => {
+        timeline.push('refuse company');
+        return Promise.resolve({ count: 1 });
+      });
+      tx.profile.updateManyAndReturn.mockImplementation(() => {
+        timeline.push('reject owner');
+        return Promise.resolve([
+          { id: 'owner-9', status: ProfileStatus.REJECTED },
+        ]);
+      });
+    });
+
+    it('only the platform admin: an owner → 403 before any query', async () => {
+      await expect(service.refuse(owner, 'company-9', {})).rejects.toThrow(
+        new ForbiddenException('Only the platform admin can review companies'),
+      );
+      expect(prisma.company.findUnique).not.toHaveBeenCalled();
+    });
+
+    it('no such company → 404; one no longer waiting → 400; nothing written', async () => {
+      prisma.company.findUnique.mockResolvedValueOnce(null);
+      await expect(service.refuse(admin, 'company-9', {})).rejects.toThrow(
+        new NotFoundException('Company not found'),
+      );
+
+      prisma.company.findUnique.mockResolvedValueOnce({
+        ...waitingCompany,
+        approvedAt: new Date('2026-11-01T00:00:00.000Z'),
+      });
+      await expect(service.refuse(admin, 'company-9', {})).rejects.toThrow(
+        new BadRequestException('This company is not waiting for approval'),
+      );
+      expect(prisma.$transaction).not.toHaveBeenCalled();
+    });
+
+    it('one transaction: the company deleted by the admin (still waiting), the owner REJECTED (still pending), a DECLINED row with the message; then the event; then the file deleted', async () => {
+      await expect(
+        service.refuse(admin, 'company-9', { reason: REASON }),
+      ).resolves.toBeUndefined();
+
+      expect(prisma.company.findUnique).toHaveBeenCalledWith({
+        where: { id: 'company-9' },
+        select: {
+          id: true,
+          approvedAt: true,
+          deletedAt: true,
+          certificateKey: true,
+        },
+      });
+      expect(tx.company.updateMany).toHaveBeenCalledWith({
+        where: { id: 'company-9', approvedAt: null, deletedAt: null },
+        data: { deletedAt: ANY_DATE, deletedByProfileId: 'admin-1' },
+      });
+      expect(tx.profile.updateManyAndReturn).toHaveBeenCalledWith({
+        where: {
+          companyId: 'company-9',
+          role: { code: 'OWNER' },
+          status: ProfileStatus.PENDING_APPROVAL,
+        },
+        data: { status: ProfileStatus.REJECTED },
+      });
+      expect(history.record).toHaveBeenCalledWith(tx, [
+        {
+          companyId: 'company-9',
+          profileId: 'owner-9',
+          reason: MembershipChangeReason.DECLINED,
+          fromRoleId: null,
+          toRoleId: null,
+          fromCornerId: null,
+          toCornerId: null,
+          changedByProfileId: 'admin-1',
+          message: REASON,
+        },
+      ]);
+      expect(eventEmitter.emit).toHaveBeenCalledWith(
+        NotificationEvent.COMPANY_REFUSED,
+        {
+          companyId: 'company-9',
+          ownerProfileId: 'owner-9',
+          refusedByProfileId: 'admin-1',
+          reason: REASON,
+        },
+      );
+      expect(storage.deleteObject).toHaveBeenCalledWith(
+        'companies/company-9/certificate.pdf',
+      );
+      expect(timeline).toEqual([
+        'refuse company',
+        'reject owner',
+        'history',
+        'commit',
+        'emit',
+        'delete certificate',
+      ]);
+    });
+
+    it('without a message: the row and the event say null', async () => {
+      await service.refuse(admin, 'company-9', {});
+
+      expect(history.record).toHaveBeenCalledWith(tx, [
+        expect.objectContaining({ message: null }),
+      ]);
+      expect(eventEmitter.emit).toHaveBeenCalledWith(
+        NotificationEvent.COMPANY_REFUSED,
+        expect.objectContaining({ reason: null }),
+      );
+    });
+
+    it('the company changed in between (the guarded write counts 0) → 409: nothing else written, sent or deleted', async () => {
+      tx.company.updateMany.mockResolvedValue({ count: 0 });
+
+      await expect(service.refuse(admin, 'company-9', {})).rejects.toThrow(
+        new ConflictException('This company was just changed; reload'),
+      );
+      expect(tx.profile.updateManyAndReturn).not.toHaveBeenCalled();
+      expect(history.record).not.toHaveBeenCalled();
+      expect(eventEmitter.emit).not.toHaveBeenCalled();
+      expect(storage.deleteObject).not.toHaveBeenCalled();
+    });
+
+    it('no owner is still waiting (they withdrew in between) → 409, nothing sent or deleted', async () => {
+      tx.profile.updateManyAndReturn.mockResolvedValue([]);
+
+      await expect(service.refuse(admin, 'company-9', {})).rejects.toThrow(
+        new ConflictException('This company was just changed; reload'),
+      );
+      expect(eventEmitter.emit).not.toHaveBeenCalled();
+      expect(storage.deleteObject).not.toHaveBeenCalled();
+    });
+
+    it('a company from before certificates has no file to delete', async () => {
+      prisma.company.findUnique.mockResolvedValue({
+        ...waitingCompany,
+        certificateKey: null,
+      });
+
+      await service.refuse(admin, 'company-9', {});
+
+      expect(storage.deleteObject).not.toHaveBeenCalled();
+    });
+
+    it('a failing delete is only logged: the refusal is already committed', async () => {
+      storage.deleteObject.mockRejectedValue(new Error('storage down'));
+
+      await expect(
+        service.refuse(admin, 'company-9', {}),
+      ).resolves.toBeUndefined();
+      expect(warn).toHaveBeenCalledWith(
+        expect.stringContaining('companies/company-9/certificate.pdf'),
+      );
     });
   });
 

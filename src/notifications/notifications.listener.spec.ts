@@ -77,6 +77,62 @@ describe('NotificationsListener', () => {
     });
   });
 
+  describe('company.refused', () => {
+    const event = {
+      companyId: 'company-1',
+      ownerProfileId: 'founder-1',
+      refusedByProfileId: 'admin-1',
+      reason: '사업자등록번호가 다릅니다.',
+    };
+
+    it('tells the founder straight by id (their profile is REJECTED now), never the admin', async () => {
+      await listener.handleCompanyRefused(event);
+
+      expect(prisma.company.findUnique).toHaveBeenCalledWith({
+        where: { id: 'company-1' },
+        select: { name: true },
+      });
+      expect(notifications.notifyProfiles).toHaveBeenCalledWith({
+        profileIds: ['founder-1'],
+        excludeProfileId: 'admin-1',
+        eventType: NotificationEvent.COMPANY_REFUSED,
+        message: notificationTemplates.companyRefused(
+          'UPL Co',
+          '사업자등록번호가 다릅니다.',
+        ),
+        data: { companyId: 'company-1' },
+      });
+    });
+
+    it('sends nothing when the company row is gone', async () => {
+      prisma.company.findUnique.mockResolvedValue(null);
+
+      await listener.handleCompanyRefused(event);
+
+      expect(notifications.notifyProfiles).not.toHaveBeenCalled();
+    });
+  });
+
+  describe('companyRefused template (반려)', () => {
+    it('without a message: one line, and how to try again', () => {
+      expect(notificationTemplates.companyRefused('UPL Co', null)).toEqual({
+        subject: '[Inventra] 회사 가입 요청이 반려되었습니다',
+        body: 'UPL Co 회사 가입 요청이 반려되었습니다. 사업자등록증을 확인한 뒤 다시 요청해 주세요.',
+      });
+    });
+
+    it('with a message: a second line, 반려 사유', () => {
+      expect(
+        notificationTemplates.companyRefused(
+          'UPL Co',
+          '사업자등록번호가 다릅니다.',
+        ).body,
+      ).toBe(
+        'UPL Co 회사 가입 요청이 반려되었습니다. 사업자등록증을 확인한 뒤 다시 요청해 주세요.\n반려 사유: 사업자등록번호가 다릅니다.',
+      );
+    });
+  });
+
   describe('company.registered', () => {
     it('emails every platform admin', async () => {
       await listener.handleCompanyRegistered({ companyId: 'company-1' });

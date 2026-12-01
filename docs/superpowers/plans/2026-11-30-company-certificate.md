@@ -114,7 +114,14 @@
 - [ ] **Step 11 (human):** `npm run test:e2e 2>&1 | tee e2e.log`. Expected: all green.
 - [ ] **Step 12:** Commit and push: `feat(companies)!: a company request carries its business registration certificate; approved_at frees refused tax IDs`.
 
-### Task 2: The admin's review: the waiting list, and refusal with a message
+### Task 2: The admin's review: the waiting list, and refusal with a message — ✅ done (unit 1468, e2e 348, measured 2026-12-02)
+
+**As built:**
+- **The e2e's 403 test uses its own ACTIVE owner** (tax ID 45, `suiteAccounts(...).registerOwner`). The first run switched the suite's shared `owner` session into company one: `/auth/switch` revokes the refresh token it is given, so a later test's switch with that token was a reuse, which ends every session of the account (401). Tests that switch must not share a session with later tests.
+- One more e2e than listed: a 501-character reason → 400, and nothing refused.
+- The listener reads the refused company's name **without** a `deletedAt: null` filter (it is soft-deleted by then). A failed certificate delete is logged as a warning naming the key; the refusal stays 204.
+- `companies.refuse` is a permission **row**, not schema: every database needs `npm run seed` after the deploy, or the admin gets 403 too.
+- No migration (Task 1 added `membership_changes.message`).
 
 **Files:**
 - Modify:

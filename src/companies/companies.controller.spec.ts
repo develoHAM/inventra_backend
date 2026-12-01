@@ -1,6 +1,8 @@
-import { HttpStatus, ParseUUIDPipe } from '@nestjs/common';
+import { HttpStatus, ParseUUIDPipe, RequestMethod } from '@nestjs/common';
 import {
   HTTP_CODE_METADATA,
+  METHOD_METADATA,
+  PATH_METADATA,
   ROUTE_ARGS_METADATA,
 } from '@nestjs/common/constants';
 import { CompaniesController } from './companies.controller';
@@ -12,6 +14,8 @@ describe('CompaniesController', () => {
   let controller: CompaniesController;
   let companiesService: {
     approveCompany: jest.Mock;
+    listWaiting: jest.Mock;
+    refuse: jest.Mock;
     getJoinCode: jest.Mock;
     rotateJoinCode: jest.Mock;
     listHistory: jest.Mock;
@@ -48,6 +52,8 @@ describe('CompaniesController', () => {
   beforeEach(() => {
     companiesService = {
       approveCompany: jest.fn().mockResolvedValue({ id: 'owner-1' }),
+      listWaiting: jest.fn().mockResolvedValue([]),
+      refuse: jest.fn().mockResolvedValue(undefined),
       getJoinCode: jest.fn().mockResolvedValue({ joinCode: '48291307' }),
       rotateJoinCode: jest.fn().mockResolvedValue({ joinCode: '73014289' }),
       listHistory: jest.fn().mockResolvedValue({ items: [], nextCursor: null }),
@@ -109,6 +115,66 @@ describe('CompaniesController', () => {
     );
 
     expect(idArgument?.pipes).toEqual([ParseUUIDPipe]);
+  });
+
+  describe("the admin's review", () => {
+    const routeOf = (method: keyof CompaniesController) => ({
+      httpMethod: Reflect.getMetadata(
+        METHOD_METADATA,
+        CompaniesController.prototype[method],
+      ) as unknown,
+      path: Reflect.getMetadata(
+        PATH_METADATA,
+        CompaniesController.prototype[method],
+      ) as unknown,
+      httpCode: Reflect.getMetadata(
+        HTTP_CODE_METADATA,
+        CompaniesController.prototype[method],
+      ) as unknown,
+    });
+
+    it('GET /companies/waiting needs companies.approve: reviewing is part of approving', async () => {
+      expect(routeOf('listWaiting')).toEqual({
+        httpMethod: RequestMethod.GET,
+        path: 'waiting',
+      });
+      expect(permissionsOf('listWaiting')).toEqual(['companies.approve']);
+
+      await controller.listWaiting(admin);
+      expect(companiesService.listWaiting).toHaveBeenCalledWith(admin);
+    });
+
+    it('PATCH /companies/:id/refuse needs companies.refuse, answers 204, and passes the caller, id and body', async () => {
+      expect(routeOf('refuse')).toEqual({
+        httpMethod: RequestMethod.PATCH,
+        path: ':id/refuse',
+        httpCode: HttpStatus.NO_CONTENT, // the request is over: nothing to return
+      });
+      expect(permissionsOf('refuse')).toEqual(['companies.refuse']);
+      const dto = { reason: '사업자등록번호가 다릅니다.' };
+
+      await expect(
+        controller.refuse(admin, 'company-1', dto),
+      ).resolves.toBeUndefined();
+      expect(companiesService.refuse).toHaveBeenCalledWith(
+        admin,
+        'company-1',
+        dto,
+      );
+    });
+
+    it('a malformed company id is 400 before any query: refuse goes through ParseUUIDPipe', () => {
+      const routeArguments = Reflect.getMetadata(
+        ROUTE_ARGS_METADATA,
+        CompaniesController,
+        'refuse',
+      ) as Record<string, { data?: string; pipes?: unknown[] }>;
+      const idArgument = Object.values(routeArguments).find(
+        (argument) => argument.data === 'id',
+      );
+
+      expect(idArgument?.pipes).toEqual([ParseUUIDPipe]);
+    });
   });
 
   it('the company history requires companies.read and passes caller, id and query through', async () => {

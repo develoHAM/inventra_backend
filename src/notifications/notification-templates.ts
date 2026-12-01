@@ -24,6 +24,16 @@ export const notificationTemplates = {
     subject: `[Inventra] 회사 가입이 승인되었습니다`,
     body: `${companyName} 회사의 가입이 승인되었습니다. 이제 Inventra에 로그인할 수 있습니다.`,
   }),
+  // 반려, not 거절 (the user's wording); the message, when written, on a second line
+  companyRefused: (
+    companyName: string,
+    reason: string | null,
+  ): RenderedMessage => ({
+    subject: '[Inventra] 회사 가입 요청이 반려되었습니다',
+    body:
+      `${companyName} 회사 가입 요청이 반려되었습니다. 사업자등록증을 확인한 뒤 다시 요청해 주세요.` +
+      (reason === null ? '' : `\n반려 사유: ${reason}`),
+  }),
   companyRegistered: (companyName: string): RenderedMessage => ({
     subject: '[Inventra] 새 회사 가입 승인 요청',
     body: `${companyName} 회사가 가입을 신청했습니다. 관리자 화면에서 승인해 주세요.`,

@@ -32,6 +32,7 @@ export class MembershipHistoryService {
         fromCompanyStoreId: change.fromCornerId,
         toCompanyStoreId: change.toCornerId,
         changedByProfileId: change.changedByProfileId,
+        message: change.message ?? null,
       })),
     });
   }
@@ -77,6 +78,7 @@ export class MembershipHistoryService {
         id: true,
         reason: true,
         createdAt: true,
+        message: true, // a refusal's 반려 사유, else null
         profile: { select: { id: true, name: true } },
         changedByProfile: { select: { id: true, name: true } },
         fromRole: { select: { code: true, name: true } },

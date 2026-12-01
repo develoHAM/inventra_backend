@@ -38,6 +38,8 @@ const PERMISSIONS = [
   { code: 'profiles.decline', name: 'Decline join requests' },
   { code: 'companies.read', name: 'Read companies' },
   { code: 'companies.approve', name: 'Approve companies' },
+  // the admin's only (it holds every permission): in no role's list below
+  { code: 'companies.refuse', name: 'Refuse company requests' },
   { code: 'categories.create', name: 'Create categories' },
   { code: 'categories.read', name: 'Read categories' },
   { code: 'categories.update', name: 'Update categories' },

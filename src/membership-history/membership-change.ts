@@ -14,4 +14,5 @@ export interface MembershipChangeInput {
   fromCornerId: string | null; // null = no branch
   toCornerId: string | null;
   changedByProfileId: string | null; // null = made by the system
+  message?: string | null; // a refusal's 반려 사유 (DECLINED rows); absent = none
 }

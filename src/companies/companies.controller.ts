@@ -1,4 +1,5 @@
 import {
+  Body,
   Controller,
   Get,
   HttpCode,
@@ -14,10 +15,30 @@ import { RequirePermissions } from '../authorization/decorators/require-permissi
 import { CurrentProfile } from '../auth/decorators/current-profile.decorator';
 import type { AuthProfile } from '../auth/types/auth-profile';
 import { HistoryQueryDto } from '../membership-history/dto/history-query.dto';
+import { RefuseCompanyDto } from './dto/refuse-company.dto';
 
 @Controller('companies')
 export class CompaniesController {
   constructor(private companiesService: CompaniesService) {}
+
+  /** The admin's review list: companies waiting, oldest first, with certificate links. */
+  @RequirePermissions('companies.approve')
+  @Get('waiting')
+  listWaiting(@CurrentProfile() caller: AuthProfile) {
+    return this.companiesService.listWaiting(caller);
+  }
+
+  /** Refuse a waiting company (반려), with an optional message for its founder. */
+  @RequirePermissions('companies.refuse')
+  @Patch(':id/refuse')
+  @HttpCode(HttpStatus.NO_CONTENT) // the request is over: nothing to return
+  refuse(
+    @CurrentProfile() caller: AuthProfile,
+    @Param('id', ParseUUIDPipe) id: string,
+    @Body() dto: RefuseCompanyDto,
+  ): Promise<void> {
+    return this.companiesService.refuse(caller, id, dto);
+  }
 
   @RequirePermissions('companies.approve')
   @Patch(':id/approve')

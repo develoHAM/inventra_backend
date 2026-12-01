@@ -18,6 +18,7 @@ export const EVENT_CHANNELS: Record<
 > = {
   [NotificationEvent.COMPANY_APPROVED]: EMAIL_AND_PUSH,
   [NotificationEvent.COMPANY_REGISTERED]: EMAIL_AND_PUSH,
+  [NotificationEvent.COMPANY_REFUSED]: EMAIL_AND_PUSH,
   [NotificationEvent.MEMBER_JOIN_REQUESTED]: EMAIL_AND_PUSH,
   [NotificationEvent.MEMBER_APPROVED]: EMAIL_AND_PUSH,
   [NotificationEvent.MEMBER_MOVED]: EMAIL_AND_PUSH,

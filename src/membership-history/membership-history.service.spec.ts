@@ -2,6 +2,7 @@ import { BadRequestException } from '@nestjs/common';
 import { MembershipHistoryService } from './membership-history.service';
 import type { MembershipChangeInput } from './membership-change';
 import { MembershipChangeReason } from '../generated/prisma/enums';
+import type { Prisma } from '../generated/prisma/client';
 
 describe('MembershipHistoryService', () => {
   let service: MembershipHistoryService;
@@ -66,6 +67,7 @@ describe('MembershipHistoryService', () => {
             fromCompanyStoreId: 'corner-a',
             toCompanyStoreId: 'corner-b',
             changedByProfileId: 'owner-1',
+            message: null,
           },
           {
             companyId: 'company-1',
@@ -76,7 +78,33 @@ describe('MembershipHistoryService', () => {
             fromCompanyStoreId: 'corner-a',
             toCompanyStoreId: null,
             changedByProfileId: null,
+            message: null,
           },
+        ],
+      });
+    });
+
+    it("a refusal's message is written on its row", async () => {
+      await service.record(transaction as unknown as Prisma.TransactionClient, [
+        {
+          companyId: 'company-1',
+          profileId: 'requester-1',
+          reason: MembershipChangeReason.DECLINED,
+          fromRoleId: null,
+          toRoleId: null,
+          fromCornerId: null,
+          toCornerId: null,
+          changedByProfileId: 'owner-1',
+          message: '사업자등록번호가 다릅니다.',
+        },
+      ]);
+
+      expect(transaction.membershipChange.createMany).toHaveBeenCalledWith({
+        data: [
+          expect.objectContaining({
+            reason: MembershipChangeReason.DECLINED,
+            message: '사업자등록번호가 다릅니다.',
+          }),
         ],
       });
     });
@@ -105,6 +133,7 @@ describe('MembershipHistoryService', () => {
       toRole: { code: 'MANAGER', name: 'Manager' },
       fromCompanyStore: { id: 'corner-a', name: 'Branch A' },
       toCompanyStore: { id: 'corner-a', name: 'Branch A' },
+      message: null,
       ...overrides,
     });
     /** change-1 (newest) … change-N, as the database returns them. */
@@ -124,6 +153,7 @@ describe('MembershipHistoryService', () => {
           id: true,
           reason: true,
           createdAt: true,
+          message: true, // a refusal's 반려 사유, else null
           profile: { select: { id: true, name: true } },
           changedByProfile: { select: { id: true, name: true } },
           fromRole: { select: { code: true, name: true } },
@@ -147,6 +177,7 @@ describe('MembershipHistoryService', () => {
           id: true,
           reason: true,
           createdAt: true,
+          message: true, // a refusal's 반려 사유, else null
           profile: { select: { id: true, name: true } },
           changedByProfile: { select: { id: true, name: true } },
           fromRole: { select: { code: true, name: true } },
@@ -228,7 +259,21 @@ describe('MembershipHistoryService', () => {
         toRole: { code: 'MANAGER', name: 'Manager' },
         fromBranch: { id: 'corner-a', name: 'Branch A' },
         toBranch: { id: 'corner-a', name: 'Branch A' },
+        message: null,
       });
+    });
+
+    it('a declined request carries the 반려 사유 it was written with', async () => {
+      prisma.membershipChange.findMany.mockResolvedValue([
+        changeRow('change-1', {
+          reason: MembershipChangeReason.DECLINED,
+          message: '사업자등록번호가 다릅니다.',
+        }),
+      ]);
+
+      const [declined] = (await service.page(WHERE, {})).items;
+
+      expect(declined.message).toBe('사업자등록번호가 다릅니다.');
     });
 
     it('an approval has no "from" role or branch', async () => {
@@ -264,6 +309,7 @@ describe('MembershipHistoryService', () => {
             id: true,
             reason: true,
             createdAt: true,
+            message: true, // a refusal's 반려 사유, else null
             // people and branches: their id and name, nothing else
             profile: { select: { id: true, name: true } },
             changedByProfile: { select: { id: true, name: true } },

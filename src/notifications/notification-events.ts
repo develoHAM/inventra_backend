@@ -3,6 +3,7 @@ import type { MemberRoleCode } from '../profiles/member-rules';
 export const NotificationEvent = {
   COMPANY_APPROVED: 'company.approved',
   COMPANY_REGISTERED: 'company.registered',
+  COMPANY_REFUSED: 'company.refused',
   MEMBER_JOIN_REQUESTED: 'member.joinRequested',
   MEMBER_APPROVED: 'member.approved',
   MEMBER_MOVED: 'member.moved',
@@ -71,6 +72,17 @@ export interface MemberRemovedEvent {
   companyId: string;
   memberProfileId: string;
   removedByProfileId: string; // an owner, or the platform admin
+}
+
+/**
+ * The admin refused a company request (반려): told to its founder, though
+ * their profile is REJECTED by then. The message is optional.
+ */
+export interface CompanyRefusedEvent {
+  companyId: string;
+  ownerProfileId: string;
+  refusedByProfileId: string; // the platform admin
+  reason: string | null;
 }
 
 /**
