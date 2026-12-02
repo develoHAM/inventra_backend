@@ -1,5 +1,8 @@
 import { AccountsService } from './accounts.service';
-import { ProfileStatus } from '../generated/prisma/enums';
+import {
+  MembershipChangeReason,
+  ProfileStatus,
+} from '../generated/prisma/enums';
 
 describe('AccountsService', () => {
   let service: AccountsService;
@@ -250,6 +253,120 @@ describe('AccountsService', () => {
 
     it('nothing openable → an empty list', async () => {
       await expect(service.listCompanies('account-1')).resolves.toEqual([]);
+    });
+  });
+
+  describe('listRequests (GET /me/requests)', () => {
+    /** A profile row as listRequests selects it: by default, a waiting join request. */
+    const requestRow = (id: string, changes: Record<string, unknown> = {}) => ({
+      id: id,
+      status: ProfileStatus.PENDING_APPROVAL,
+      role: null, // a join request: no role until approved
+      company: { id: 'company-1', name: '카페 A' },
+      membershipChanges: [], // no decision yet
+      ...changes,
+    });
+    const declinedAt = new Date('2026-12-01T09:00:00.000Z');
+
+    it("reads the account's waiting and declined requests, newest first, each with its latest DECLINED row", async () => {
+      await service.listRequests('account-1');
+
+      expect(prisma.profile.findMany).toHaveBeenCalledWith({
+        where: {
+          accountId: 'account-1',
+          deletedAt: null,
+          // a withdrawn request (DEACTIVATED) isn't one any more
+          status: {
+            in: [ProfileStatus.PENDING_APPROVAL, ProfileStatus.REJECTED],
+          },
+        },
+        orderBy: { createdAt: 'desc' },
+        select: {
+          id: true,
+          status: true,
+          role: { select: { code: true } },
+          // no deletedAt filter: a refused company is deleted, and keeps its name
+          company: { select: { id: true, name: true } },
+          membershipChanges: {
+            where: { reason: MembershipChangeReason.DECLINED },
+            orderBy: { createdAt: 'desc' },
+            take: 1,
+            select: { createdAt: true, message: true },
+          },
+        },
+      });
+    });
+
+    it('a waiting join request: kind join, WAITING, no decision yet', async () => {
+      prisma.profile.findMany.mockResolvedValue([requestRow('profile-1')]);
+
+      await expect(service.listRequests('account-1')).resolves.toEqual([
+        {
+          profileId: 'profile-1',
+          company: { id: 'company-1', name: '카페 A' },
+          kind: 'join',
+          status: 'WAITING',
+          declinedAt: null,
+          message: null,
+        },
+      ]);
+    });
+
+    it("a refused company request: kind create (the founder's OWNER role), DECLINED, with the decision's time and 반려 사유", async () => {
+      prisma.profile.findMany.mockResolvedValue([
+        requestRow('profile-2', {
+          status: ProfileStatus.REJECTED,
+          role: { code: 'OWNER' },
+          company: { id: 'company-2', name: 'UPL Co' },
+          membershipChanges: [
+            {
+              createdAt: declinedAt,
+              message: '사업자등록번호가 입력하신 번호와 다릅니다.',
+            },
+          ],
+        }),
+      ]);
+
+      await expect(service.listRequests('account-1')).resolves.toEqual([
+        {
+          profileId: 'profile-2',
+          company: { id: 'company-2', name: 'UPL Co' },
+          kind: 'create',
+          status: 'DECLINED',
+          declinedAt: declinedAt,
+          message: '사업자등록번호가 입력하신 번호와 다릅니다.',
+        },
+      ]);
+    });
+
+    it('a declined join request with no 반려 사유 → message null', async () => {
+      prisma.profile.findMany.mockResolvedValue([
+        requestRow('profile-3', {
+          status: ProfileStatus.REJECTED,
+          membershipChanges: [{ createdAt: declinedAt, message: null }],
+        }),
+      ]);
+
+      const [declined] = await service.listRequests('account-1');
+
+      expect(declined).toMatchObject({
+        kind: 'join',
+        status: 'DECLINED',
+        declinedAt: declinedAt,
+        message: null,
+      });
+    });
+
+    it('a profile with no company is skipped (only the admin has one, and it is never waiting)', async () => {
+      prisma.profile.findMany.mockResolvedValue([
+        requestRow('admin-profile', { company: null }),
+      ]);
+
+      await expect(service.listRequests('account-1')).resolves.toEqual([]);
+    });
+
+    it('nothing waiting or declined → an empty list', async () => {
+      await expect(service.listRequests('account-1')).resolves.toEqual([]);
     });
   });
 

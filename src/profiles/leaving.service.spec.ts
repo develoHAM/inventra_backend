@@ -2,6 +2,7 @@ import {
   BadRequestException,
   ConflictException,
   ForbiddenException,
+  Logger,
   NotFoundException,
 } from '@nestjs/common';
 import { EventEmitter2 } from '@nestjs/event-emitter';
@@ -10,6 +11,7 @@ import type { LeaveOutcome } from './leaving.service';
 import { PrismaService } from '../prisma/prisma.service';
 import { MembershipHistoryService } from '../membership-history/membership-history.service';
 import { OwnershipService } from '../authorization/ownership.service';
+import { StorageService } from '../storage/storage.service';
 import type { Prisma } from '../generated/prisma/client';
 import type { AuthProfile } from '../auth/types/auth-profile';
 import {
@@ -28,7 +30,7 @@ const ANY_DATE: unknown = expect.any(Date);
 describe('LeavingService', () => {
   let service: LeavingService;
   let tx: {
-    company: { updateMany: jest.Mock };
+    company: { updateMany: jest.Mock; updateManyAndReturn: jest.Mock };
     companyStore: { updateManyAndReturn: jest.Mock };
     profile: {
       findFirst: jest.Mock;
@@ -46,8 +48,15 @@ describe('LeavingService', () => {
   };
   let history: { record: jest.Mock };
   let eventEmitter: { emit: jest.Mock };
+  let storage: { deleteObject: jest.Mock };
+  let warn: jest.SpyInstance;
   /** The order things happened in: locks, reads, writes, the commit, events. */
   let timeline: string[];
+  /** What closing the company returns: whether it was ever approved, and its file. */
+  let closedCompanyRows: {
+    approvedAt: Date | null;
+    certificateKey: string | null;
+  }[];
   /** The live assignments each person's assignments-ending statement ends. */
   let assignmentsOf: Record<string, { companyStoreId: string }[]>;
   /** What ending the closed branches' assignments returns. */
@@ -123,11 +132,22 @@ describe('LeavingService', () => {
     closedBranchAssignments = [];
     leaverRow = park;
     candidateRows = [];
+    // an approved company, with its certificate
+    closedCompanyRows = [
+      {
+        approvedAt: new Date('2026-01-01T00:00:00.000Z'),
+        certificateKey: 'companies/company-1/certificate.png',
+      },
+    ];
     tx = {
       company: {
-        updateMany: jest.fn((args: { data: { deletedAt?: Date } }) => {
-          timeline.push(args.data.deletedAt ? 'close company' : 'lock company');
+        updateMany: jest.fn(() => {
+          timeline.push('lock company');
           return Promise.resolve({ count: 1 });
+        }),
+        updateManyAndReturn: jest.fn(() => {
+          timeline.push('close company');
+          return Promise.resolve(closedCompanyRows);
         }),
       },
       companyStore: {
@@ -192,14 +212,24 @@ describe('LeavingService', () => {
         return true;
       }),
     };
-    // constructor order: (prisma, history, eventEmitter, ownership). The
-    // real OwnershipService: it has no dependencies, and its scoping is what
-    // the removal lookup relies on.
+    storage = {
+      deleteObject: jest.fn(() => {
+        timeline.push('delete certificate');
+        return Promise.resolve();
+      }),
+    };
+    warn = jest
+      .spyOn(Logger.prototype, 'warn')
+      .mockImplementation(() => undefined);
+    // constructor order: (prisma, history, eventEmitter, ownership, storage).
+    // The real OwnershipService: it has no dependencies, and its scoping is
+    // what the removal lookup relies on.
     service = new LeavingService(
       prisma as unknown as PrismaService,
       history as unknown as MembershipHistoryService,
       eventEmitter as unknown as EventEmitter2,
       new OwnershipService(),
+      storage as unknown as StorageService,
     );
   });
 
@@ -210,6 +240,7 @@ describe('LeavingService', () => {
     actorProfileId: string;
     reason: 'LEFT_COMPANY' | 'REMOVED' | 'ACCOUNT_DELETED';
     ownerSuccessorProfileId?: string;
+    expectedStatus?: ProfileStatus;
   }) =>
     service.leaveInTransaction(
       tx as unknown as Prisma.TransactionClient,
@@ -247,7 +278,7 @@ describe('LeavingService', () => {
       ]);
     });
 
-    it('deactivates them with a guarded write, then ends their live assignments, stamped with the actor', async () => {
+    it('deactivates them with a write guarded on the exact status re-read, then ends their live assignments, stamped with the actor', async () => {
       await leaveInTransaction({
         profileId: 'park',
         companyId: 'company-1',
@@ -258,9 +289,7 @@ describe('LeavingService', () => {
       expect(tx.profile.updateMany).toHaveBeenCalledWith({
         where: {
           id: 'park',
-          status: {
-            in: [ProfileStatus.ACTIVE, ProfileStatus.PENDING_APPROVAL],
-          },
+          status: ProfileStatus.ACTIVE, // what everything below was decided from
           deletedAt: null,
         },
         data: { status: ProfileStatus.DEACTIVATED },
@@ -351,6 +380,7 @@ describe('LeavingService', () => {
             },
           },
         ],
+        withdrawnCertificateKey: null, // nothing closed, nothing withdrawn
       });
       expect(tx.profile.count).not.toHaveBeenCalled();
       expect(tx.role.findUniqueOrThrow).not.toHaveBeenCalled();
@@ -392,24 +422,26 @@ describe('LeavingService', () => {
         ],
       ],
     ] as const)(
-      '%s accepts only %j in its guarded write',
+      // Which statuses a way out accepts is checked on the re-read; the write
+      // then guards on exactly the status found, never on the whole list.
+      '%s goes ahead from %j, its write guarded on exactly the status re-read',
       async (reason, allowedStatuses) => {
-        await leaveInTransaction({
-          profileId: 'park',
-          companyId: 'company-1',
-          actorProfileId: 'park',
-          reason: reason,
-        });
+        for (const status of allowedStatuses) {
+          leaverRow = { ...park, status: status };
 
-        expect(tx.profile.updateMany).toHaveBeenCalledWith(
-          expect.objectContaining({
-            where: {
-              id: 'park',
-              status: { in: [...allowedStatuses] },
-              deletedAt: null,
-            },
-          }),
-        );
+          await leaveInTransaction({
+            profileId: 'park',
+            companyId: 'company-1',
+            actorProfileId: 'park',
+            reason: reason,
+          });
+
+          expect(tx.profile.updateMany).toHaveBeenLastCalledWith(
+            expect.objectContaining({
+              where: { id: 'park', status: status, deletedAt: null },
+            }),
+          );
+        }
       },
     );
 
@@ -886,9 +918,11 @@ describe('LeavingService', () => {
         reason: 'LEFT_COMPANY',
       });
 
-      expect(tx.company.updateMany).toHaveBeenNthCalledWith(2, {
+      // the same write says whether it was ever approved, and names its file
+      expect(tx.company.updateManyAndReturn).toHaveBeenCalledWith({
         where: { id: 'company-1', deletedAt: null },
         data: { deletedAt: ANY_DATE, deletedByProfileId: 'jisoo' },
+        select: { approvedAt: true, certificateKey: true },
       });
       expect(tx.companyStore.updateManyAndReturn).toHaveBeenCalledWith({
         where: { companyId: 'company-1', deletedAt: null },
@@ -984,7 +1018,7 @@ describe('LeavingService', () => {
       ]);
     });
 
-    it('says the company closed, and tells nobody: nobody is left', async () => {
+    it('says the company closed, and tells nobody: nobody is left; an approved company keeps its certificate', async () => {
       const outcome = await leaveInTransaction({
         profileId: 'jisoo',
         companyId: 'company-1',
@@ -995,6 +1029,7 @@ describe('LeavingService', () => {
       expect(outcome).toEqual({
         summary: { companyClosed: true, newOwner: null },
         events: [],
+        withdrawnCertificateKey: null, // approved: the file stays, as the tax ID does
       });
       expect(tx.role.findUniqueOrThrow).not.toHaveBeenCalled();
     });
@@ -1030,35 +1065,169 @@ describe('LeavingService', () => {
       expect(outcome).toEqual({
         summary: { companyClosed: false, newOwner: null },
         events: [],
+        withdrawnCertificateKey: null,
       });
     });
 
-    it('a pending owner withdraws their waiting company: it closes, with no row for them', async () => {
+    it('a waiting newcomer: the write is guarded on PENDING_APPROVAL, so an approval landing between the read and the write matches nothing', async () => {
       leaverRow = {
-        id: 'founder',
-        name: 'Founder',
-        roleId: 2,
+        id: 'newcomer',
+        name: 'Newcomer',
+        roleId: null,
         status: ProfileStatus.PENDING_APPROVAL,
-        role: { code: 'OWNER' },
+        role: null,
       };
+
+      await leaveInTransaction({
+        profileId: 'newcomer',
+        companyId: 'company-1',
+        actorProfileId: 'newcomer',
+        reason: 'LEFT_COMPANY',
+      });
+
+      // Never "ACTIVE or PENDING_APPROVAL": an ACTIVE row would match that,
+      // and be deactivated as a withdrawal (no history, its branch left on).
+      expect(tx.profile.updateMany).toHaveBeenCalledWith({
+        where: {
+          id: 'newcomer',
+          status: ProfileStatus.PENDING_APPROVAL,
+          deletedAt: null,
+        },
+        data: { status: ProfileStatus.DEACTIVATED },
+      });
+    });
+
+    describe('a pending owner withdraws their waiting company', () => {
+      beforeEach(() => {
+        leaverRow = {
+          id: 'founder',
+          name: 'Founder',
+          roleId: 2,
+          status: ProfileStatus.PENDING_APPROVAL,
+          role: { code: 'OWNER' },
+        };
+        // never approved, with its certificate
+        closedCompanyRows = [
+          {
+            approvedAt: null,
+            certificateKey: 'companies/company-1/certificate.png',
+          },
+        ];
+      });
+
+      it('it closes, with no row for them', async () => {
+        const outcome = await leaveInTransaction({
+          profileId: 'founder',
+          companyId: 'company-1',
+          actorProfileId: 'founder',
+          reason: 'LEFT_COMPANY',
+        });
+
+        expect(tx.profile.count).not.toHaveBeenCalled(); // not an ACTIVE owner
+        expect(timeline).toContain('close company');
+        const rowsWritten = history.record.mock.calls.flatMap(
+          (call: unknown[]) => call[1] as unknown[],
+        );
+        expect(rowsWritten).toEqual([]);
+        expect(outcome.summary).toEqual({
+          companyClosed: true,
+          newOwner: null,
+        });
+        expect(outcome.events).toEqual([]);
+      });
+
+      it('names its certificate, for the caller to delete after the commit: never approved, so nothing keeps it', async () => {
+        const outcome = await leaveInTransaction({
+          profileId: 'founder',
+          companyId: 'company-1',
+          actorProfileId: 'founder',
+          reason: 'LEFT_COMPANY',
+        });
+
+        expect(outcome.withdrawnCertificateKey).toBe(
+          'companies/company-1/certificate.png',
+        );
+        expect(storage.deleteObject).not.toHaveBeenCalled(); // not before the commit
+      });
+
+      it('a company from before certificates (no file) → null', async () => {
+        closedCompanyRows = [{ approvedAt: null, certificateKey: null }];
+
+        const outcome = await leaveInTransaction({
+          profileId: 'founder',
+          companyId: 'company-1',
+          actorProfileId: 'founder',
+          reason: 'LEFT_COMPANY',
+        });
+
+        expect(outcome.withdrawnCertificateKey).toBeNull();
+      });
+    });
+  });
+
+  describe('leaveInTransaction: the status they asked from (expectedStatus)', () => {
+    const founder = {
+      id: 'founder',
+      name: 'Founder',
+      roleId: 2,
+      status: ProfileStatus.PENDING_APPROVAL,
+      role: { code: 'OWNER' },
+    };
+
+    it('the re-read status differs (the admin approved the founder a moment ago) → 409: nothing written, nothing closed', async () => {
+      leaverRow = { ...founder, status: ProfileStatus.ACTIVE };
+
+      await expect(
+        leaveInTransaction({
+          profileId: 'founder',
+          companyId: 'company-1',
+          actorProfileId: 'founder',
+          reason: 'LEFT_COMPANY',
+          expectedStatus: ProfileStatus.PENDING_APPROVAL,
+        }),
+      ).rejects.toThrow(
+        new ConflictException('This member was just changed; reload'),
+      );
+      expect(timeline).toEqual(['lock company', 'read leaver']);
+      expect(history.record).not.toHaveBeenCalled();
+    });
+
+    it('a join request approved a moment ago → 409, never "an approved member leaves"', async () => {
+      leaverRow = {
+        id: 'newcomer',
+        name: 'Newcomer',
+        roleId: 4,
+        status: ProfileStatus.ACTIVE,
+        role: { code: 'STAFF' },
+      };
+
+      await expect(
+        leaveInTransaction({
+          profileId: 'newcomer',
+          companyId: 'company-1',
+          actorProfileId: 'newcomer',
+          reason: 'LEFT_COMPANY',
+          expectedStatus: ProfileStatus.PENDING_APPROVAL,
+        }),
+      ).rejects.toThrow(
+        new ConflictException('This member was just changed; reload'),
+      );
+      expect(tx.profile.updateMany).not.toHaveBeenCalled();
+    });
+
+    it('the same status → it goes ahead: the waiting company is withdrawn', async () => {
+      leaverRow = founder;
+      closedCompanyRows = [{ approvedAt: null, certificateKey: null }];
 
       const outcome = await leaveInTransaction({
         profileId: 'founder',
         companyId: 'company-1',
         actorProfileId: 'founder',
         reason: 'LEFT_COMPANY',
+        expectedStatus: ProfileStatus.PENDING_APPROVAL,
       });
 
-      expect(tx.profile.count).not.toHaveBeenCalled(); // not an ACTIVE owner
-      expect(timeline).toContain('close company');
-      const rowsWritten = history.record.mock.calls.flatMap(
-        (call: unknown[]) => call[1] as unknown[],
-      );
-      expect(rowsWritten).toEqual([]);
-      expect(outcome).toEqual({
-        summary: { companyClosed: true, newOwner: null },
-        events: [],
-      });
+      expect(outcome.summary.companyClosed).toBe(true);
     });
   });
 
@@ -1078,6 +1247,7 @@ describe('LeavingService', () => {
           payload: { memberProfileId: 'jisoo' },
         },
       ],
+      withdrawnCertificateKey: null,
     };
 
     it('runs the procedure for the caller, as the actor, and sends its events only after the commit', async () => {
@@ -1098,6 +1268,8 @@ describe('LeavingService', () => {
         actorProfileId: 'jisoo',
         reason: 'LEFT_COMPANY',
         ownerSuccessorProfileId: 'lee',
+        // leaving is only ever from ACTIVE, checked again under the lock
+        expectedStatus: ProfileStatus.ACTIVE,
       });
       expect(eventEmitter.emit).toHaveBeenNthCalledWith(
         1,
@@ -1110,6 +1282,20 @@ describe('LeavingService', () => {
         { memberProfileId: 'jisoo' },
       );
       expect(timeline).toEqual(['procedure', 'commit', 'emit', 'emit']);
+    });
+
+    it('a waiting caller → 400: a waiting request is withdrawn, never left; nothing runs', async () => {
+      const waiting: AuthProfile = {
+        ...staffCaller,
+        status: ProfileStatus.PENDING_APPROVAL,
+      };
+
+      await expect(service.leave(waiting, {})).rejects.toThrow(
+        new BadRequestException(
+          'To withdraw a waiting request, use POST /profiles/me/withdraw',
+        ),
+      );
+      expect(prisma.$transaction).not.toHaveBeenCalled();
     });
 
     it('null means nobody named, the same as leaving the field out: the system picks', async () => {
@@ -1146,6 +1332,93 @@ describe('LeavingService', () => {
     });
   });
 
+  describe('withdraw', () => {
+    // A waiting founder: their company request, still waiting for the admin.
+    const waitingFounder: AuthProfile = {
+      ...ownerCaller,
+      status: ProfileStatus.PENDING_APPROVAL,
+    };
+    // Their withdrawal: the company closed, never approved, its file named.
+    const WITHDRAWAL_OUTCOME: LeaveOutcome = {
+      summary: { companyClosed: true, newOwner: null },
+      events: [],
+      withdrawnCertificateKey: 'companies/company-1/certificate.png',
+    };
+
+    it('runs the procedure for the caller, only ever from PENDING_APPROVAL, then deletes the certificate after the commit', async () => {
+      const procedure = jest
+        .spyOn(service, 'leaveInTransaction')
+        .mockImplementation(() => {
+          timeline.push('procedure');
+          return Promise.resolve(WITHDRAWAL_OUTCOME);
+        });
+
+      await expect(service.withdraw(waitingFounder)).resolves.toBeUndefined();
+
+      // The intent is the endpoint's, not a guess from a status read earlier:
+      // approved a moment ago → the procedure's re-read finds ACTIVE → 409.
+      expect(procedure).toHaveBeenCalledWith(tx, {
+        profileId: 'jisoo',
+        companyId: 'company-1',
+        actorProfileId: 'jisoo',
+        reason: 'LEFT_COMPANY',
+        expectedStatus: ProfileStatus.PENDING_APPROVAL,
+      });
+      expect(storage.deleteObject).toHaveBeenCalledWith(
+        'companies/company-1/certificate.png',
+      );
+      expect(timeline).toEqual(['procedure', 'commit', 'delete certificate']);
+    });
+
+    it('a join request has no file: nothing deleted', async () => {
+      jest.spyOn(service, 'leaveInTransaction').mockResolvedValue({
+        summary: { companyClosed: false, newOwner: null },
+        events: [],
+        withdrawnCertificateKey: null,
+      });
+
+      await service.withdraw({
+        ...staffCaller,
+        status: ProfileStatus.PENDING_APPROVAL,
+      });
+
+      expect(storage.deleteObject).not.toHaveBeenCalled();
+    });
+
+    it('approved a moment ago (the procedure answers 409): nothing sent, nothing deleted', async () => {
+      jest
+        .spyOn(service, 'leaveInTransaction')
+        .mockRejectedValue(
+          new ConflictException('This member was just changed; reload'),
+        );
+
+      await expect(service.withdraw(waitingFounder)).rejects.toThrow(
+        new ConflictException('This member was just changed; reload'),
+      );
+      expect(eventEmitter.emit).not.toHaveBeenCalled();
+      expect(storage.deleteObject).not.toHaveBeenCalled();
+    });
+
+    it('a failing delete is only logged: the withdrawal is already committed', async () => {
+      jest
+        .spyOn(service, 'leaveInTransaction')
+        .mockResolvedValue(WITHDRAWAL_OUTCOME);
+      storage.deleteObject.mockRejectedValue(new Error('storage down'));
+
+      await expect(service.withdraw(waitingFounder)).resolves.toBeUndefined();
+      expect(warn).toHaveBeenCalledWith(
+        expect.stringContaining('companies/company-1/certificate.png'),
+      );
+    });
+
+    it('the platform admin has no request to withdraw (403)', async () => {
+      await expect(service.withdraw(adminCaller)).rejects.toThrow(
+        new ForbiddenException('The platform admin has no request to withdraw'),
+      );
+      expect(prisma.$transaction).not.toHaveBeenCalled();
+    });
+  });
+
   describe('remove', () => {
     // The target as the removal lookup returns them.
     const leeTarget = {
@@ -1171,6 +1444,7 @@ describe('LeavingService', () => {
           payload: { memberProfileId: 'lee', reason: 'REMOVED' },
         },
       ],
+      withdrawnCertificateKey: null, // a removal never closes a company
     };
 
     it('runs the procedure as a removal by the caller, then tells the removed person and the rest, only after the commit', async () => {

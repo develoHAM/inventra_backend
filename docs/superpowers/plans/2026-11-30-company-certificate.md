@@ -168,7 +168,13 @@
 - [ ] **Step 6 (human):** the e2e. Expected: all green.
 - [ ] **Step 7:** Commit and push: `feat(companies): the admin lists waiting companies and refuses them, with a message`.
 
-### Task 3: Withdrawals only withdraw; declining with a message; `GET /me/requests`; docs
+### Task 3: Withdrawals only withdraw; declining with a message; `GET /me/requests`; docs — ✅ done (unit 1501, e2e 357, measured 2026-12-02)
+
+**As built** (details in the spec's "As built"):
+- **Withdrawing has its own endpoint**, `POST /profiles/me/withdraw` (204), and `leave` is for members (a waiting caller → 400). Each passes its one status as `expectedStatus` (withdraw: `PENDING_APPROVAL`, leave: `ACTIVE`), not `caller.status`: the intent is the URL's, so no read can be too early.
+- **Step 4's write is guarded on `leaver.status`**, not the allowed list: a join approval (no company lock) landing between the re-read and the write is now 409. Two existing unit tests that pinned the old guard and outcome were updated.
+- `withdrawnCertificateKey` is deleted by `withdraw` and `deleteAccount`; `leave` never gets one.
+- Three more e2e than listed: a waiting caller on `leave` → 400; a member on `withdraw` → 409; the admin's `GET /me/requests` → `[]`. Two older tests (the newcomer's withdrawal, the decline-vs-withdraw race) now use `/withdraw`.
 
 **Files:**
 - Modify:

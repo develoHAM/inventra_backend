@@ -3,6 +3,7 @@ import {
   ConflictException,
   ForbiddenException,
   Injectable,
+  Logger,
   NotFoundException,
 } from '@nestjs/common';
 import { EventEmitter2 } from '@nestjs/event-emitter';
@@ -23,6 +24,7 @@ import type {
   MemberRoleChangedEvent,
 } from '../notifications/notification-events';
 import type { NotificationEventName } from '../notifications/event-channels';
+import { StorageService } from '../storage/storage.service';
 import { pickSuccessor } from './member-rules';
 import { LeaveCompanyDto } from './dto/leave-company.dto';
 
@@ -50,24 +52,31 @@ export interface LeaveSummary {
   newOwner: Successor | null;
 }
 
-/** What the shared procedure hands back: the summary, and what to announce after the commit. */
+/** What the shared procedure hands back: the summary, and what to do after the commit. */
 export interface LeaveOutcome {
   summary: LeaveSummary;
   events: { name: NotificationEventName; payload: object }[];
+  // A withdrawn company request's certificate, to delete after the commit.
+  // null when nothing was withdrawn, or the company had no file; an approved
+  // company that closes keeps its file, as it keeps its tax ID.
+  withdrawnCertificateKey: string | null;
 }
 
 /**
  * Leaving a company. The procedure (leaveInTransaction) is shared by
- * leaving, removal and account deletion: each opens its own transaction,
- * runs it, and sends its events after the commit.
+ * leaving, withdrawing a waiting request, removal and account deletion: each
+ * opens its own transaction, runs it, and sends its events after the commit.
  */
 @Injectable()
 export class LeavingService {
+  private readonly logger = new Logger(LeavingService.name);
+
   constructor(
     private readonly prisma: PrismaService,
     private readonly history: MembershipHistoryService,
     private readonly eventEmitter: EventEmitter2,
     private readonly ownership: OwnershipService,
+    private readonly storage: StorageService,
   ) {}
 
   /** What leaving would need, without changing anything: a forecast, not a promise. */
@@ -77,7 +86,8 @@ export class LeavingService {
         'The platform admin has no company to leave',
       );
     }
-    // An owner still waiting for approval: leaving withdraws their company.
+    // An owner still waiting for approval: withdrawing (POST
+    // /profiles/me/withdraw) closes their company request.
     if (
       caller.roleCode === 'OWNER' &&
       caller.status === ProfileStatus.PENDING_APPROVAL
@@ -148,7 +158,7 @@ export class LeavingService {
     };
   }
 
-  /** POST /profiles/me/leave: the open profile leaves its company. */
+  /** POST /profiles/me/leave: the open profile, a member, leaves its company. */
   async leave(
     caller: AuthProfile,
     dto: LeaveCompanyDto,
@@ -156,6 +166,14 @@ export class LeavingService {
     if (caller.companyId === null) {
       throw new ForbiddenException(
         'The platform admin has no company to leave',
+      );
+    }
+    // Withdrawing has its own endpoint, so neither one ever has to guess what
+    // was meant. A status never goes from ACTIVE back to waiting, so this is
+    // the app calling the wrong one, not a race.
+    if (caller.status === ProfileStatus.PENDING_APPROVAL) {
+      throw new BadRequestException(
+        'To withdraw a waiting request, use POST /profiles/me/withdraw',
       );
     }
     const companyId = caller.companyId;
@@ -168,13 +186,50 @@ export class LeavingService {
         reason: 'LEFT_COMPANY',
         // null and left out mean the same: nobody named
         ownerSuccessorProfileId: dto.ownerSuccessorProfileId ?? undefined,
+        // leaving is only ever from ACTIVE, checked again under the lock
+        expectedStatus: ProfileStatus.ACTIVE,
       }),
     );
     // Only now, after the commit: never announce a leave that rolled back.
+    // (A member's company was approved, so it never names a file to delete.)
     for (const event of outcome.events) {
       this.eventEmitter.emit(event.name, event.payload);
     }
     return outcome.summary;
+  }
+
+  /**
+   * POST /profiles/me/withdraw: the open profile withdraws its waiting
+   * request: to join, or a founder's company request (which closes it and
+   * frees its tax ID). Only ever a withdrawal: the endpoint carries the
+   * intent, so a request approved a moment ago is 409, never "left".
+   */
+  async withdraw(caller: AuthProfile): Promise<void> {
+    if (caller.companyId === null) {
+      throw new ForbiddenException(
+        'The platform admin has no request to withdraw',
+      );
+    }
+    const companyId = caller.companyId;
+
+    const outcome = await this.prisma.$transaction((transaction) =>
+      this.leaveInTransaction(transaction, {
+        profileId: caller.id,
+        companyId: companyId,
+        actorProfileId: caller.id, // they did it themselves
+        reason: 'LEFT_COMPANY',
+        // only from a waiting request, checked under the lock
+        expectedStatus: ProfileStatus.PENDING_APPROVAL,
+      }),
+    );
+    // Only now, after the commit: what the procedure has to announce (a
+    // withdrawal has nobody to tell today), then let the request's file go.
+    for (const event of outcome.events) {
+      this.eventEmitter.emit(event.name, event.payload);
+    }
+    if (outcome.withdrawnCertificateKey !== null) {
+      await this.deleteCertificateQuietly(outcome.withdrawnCertificateKey);
+    }
   }
 
   /**
@@ -247,8 +302,8 @@ export class LeavingService {
   }
 
   /**
-   * The leave procedure, inside the caller's transaction (leaving, removal
-   * and account deletion each open their own). Returns the events instead
+   * The leave procedure, inside the caller's transaction (leaving,
+   * withdrawing, removal and account deletion each open their own). Returns the events instead
    * of sending them: only the caller knows when its transaction commits.
    * The steps follow the spec: lock, re-read, owner part, the leaver, history.
    */
@@ -260,6 +315,10 @@ export class LeavingService {
       actorProfileId: string; // the leaver, or the remover
       reason: 'LEFT_COMPANY' | 'REMOVED' | 'ACCOUNT_DELETED';
       ownerSuccessorProfileId?: string;
+      // The only status this way out accepts (leave: ACTIVE; withdraw:
+      // PENDING_APPROVAL; removal and account deletion pass none). A
+      // different one under the lock → 409.
+      expectedStatus?: ProfileStatus;
     },
   ): Promise<LeaveOutcome> {
     const now = new Date();
@@ -301,7 +360,15 @@ export class LeavingService {
               ProfileStatus.SUSPENDED,
               ProfileStatus.REJECTED,
             ];
-    if (!leaver || !allowedStatuses.includes(leaver.status)) {
+    // A status other than the one this endpoint is for means the request no
+    // longer means what they meant: a waiting founder approved a moment ago
+    // would otherwise close the company they had just been given.
+    if (
+      !leaver ||
+      !allowedStatuses.includes(leaver.status) ||
+      (input.expectedStatus !== undefined &&
+        leaver.status !== input.expectedStatus)
+    ) {
       throw new ConflictException('This member was just changed; reload');
     }
 
@@ -469,11 +536,18 @@ export class LeavingService {
     // Closing: the company and its branches first (the lock order is
     // company → branches → profiles → assignments).
     let closedCornerIds: string[] = [];
+    let withdrawnCertificateKey: string | null = null;
     if (closing) {
-      await transaction.company.updateMany({
+      // The same write says whether it was ever approved, and names its file.
+      const [closedCompany] = await transaction.company.updateManyAndReturn({
         where: { id: input.companyId, deletedAt: null },
         data: { deletedAt: now, deletedByProfileId: leaver.id },
+        select: { approvedAt: true, certificateKey: true },
       });
+      // Never approved: a withdrawn request, whose file nothing keeps.
+      if (closedCompany !== undefined && closedCompany.approvedAt === null) {
+        withdrawnCertificateKey = closedCompany.certificateKey;
+      }
       const closedBranches = await transaction.companyStore.updateManyAndReturn(
         {
           where: { companyId: input.companyId, deletedAt: null },
@@ -484,13 +558,15 @@ export class LeavingService {
       closedCornerIds = closedBranches.map((branch) => branch.id);
     }
 
-    // 4. The leaver: DEACTIVATED through a guarded write (removed or left a
-    // moment ago → count 0). The role stays, for the record: owner counts
-    // already ask for ACTIVE.
+    // 4. The leaver: DEACTIVATED through a write guarded on the exact status
+    // re-read above, which everything here was decided from. Not every change
+    // takes the company lock (approving a join request doesn't), so one may
+    // land between that read and this write: then nothing matches, count 0.
+    // The role stays, for the record: owner counts already ask for ACTIVE.
     const deactivated = await transaction.profile.updateMany({
       where: {
         id: leaver.id,
-        status: { in: allowedStatuses },
+        status: leaver.status,
         deletedAt: null,
       },
       data: { status: ProfileStatus.DEACTIVATED },
@@ -586,6 +662,19 @@ export class LeavingService {
     return {
       summary: { companyClosed: closing, newOwner: newOwner },
       events: events,
+      withdrawnCertificateKey: withdrawnCertificateKey,
     };
+  }
+
+  /** Best-effort: the withdrawal is already committed; a stray file is only logged. */
+  private async deleteCertificateQuietly(key: string): Promise<void> {
+    try {
+      await this.storage.deleteObject(key);
+    } catch (error) {
+      const reason = error instanceof Error ? error.message : String(error);
+      this.logger.warn(
+        `Could not delete the certificate ${key} of a withdrawn company: ${reason}`,
+      );
+    }
   }
 }

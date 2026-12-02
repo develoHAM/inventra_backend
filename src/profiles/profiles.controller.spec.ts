@@ -8,6 +8,7 @@ import {
 import { ProfilesController } from './profiles.controller';
 import { ProfilesService } from './profiles.service';
 import { LeavingService } from './leaving.service';
+import { DeclineRequestDto } from './dto/decline-request.dto';
 import { REQUIRE_PERMISSIONS_KEY } from '../authorization/decorators/require-permissions.decorator';
 import { ProfileStatus } from '../generated/prisma/enums';
 import type { AuthProfile } from '../auth/types/auth-profile';
@@ -99,12 +100,28 @@ describe('ProfilesController', () => {
       expect(idArgument?.pipes).toEqual([ParseUUIDPipe]);
     });
 
-    it('passes the caller from the token and the id from the path', async () => {
+    it('takes the optional 반려 사유 from the body, checked by DeclineRequestDto', () => {
+      const parameterTypes = Reflect.getMetadata(
+        'design:paramtypes',
+        ProfilesController.prototype,
+        'decline',
+      ) as unknown[];
+
+      expect(parameterTypes[2]).toBe(DeclineRequestDto);
+    });
+
+    it('passes the caller from the token, the id from the path, and the body', async () => {
+      const dto = { reason: '이번 달은 채용 계획이 없습니다.' };
+
       await expect(
-        controller.decline(ownerCaller, 'requester-1'),
+        controller.decline(ownerCaller, 'requester-1', dto),
       ).resolves.toBeUndefined();
 
-      expect(profiles.decline).toHaveBeenCalledWith(ownerCaller, 'requester-1');
+      expect(profiles.decline).toHaveBeenCalledWith(
+        ownerCaller,
+        'requester-1',
+        dto,
+      );
     });
   });
 });

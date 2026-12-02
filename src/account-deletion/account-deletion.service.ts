@@ -1,6 +1,7 @@
 import {
   ForbiddenException,
   Injectable,
+  Logger,
   UnauthorizedException,
 } from '@nestjs/common';
 import { EventEmitter2 } from '@nestjs/event-emitter';
@@ -14,6 +15,7 @@ import { LeavingService } from '../profiles/leaving.service';
 import type { LeaveOutcome } from '../profiles/leaving.service';
 import { ProviderDisconnectService } from '../social-auth/provider-disconnect.service';
 import { AccountsService } from '../accounts/accounts.service';
+import { StorageService } from '../storage/storage.service';
 import type { AuthAccount } from '../auth/types/auth-account';
 import { DeleteAccountDto } from './dto/delete-account.dto';
 
@@ -24,6 +26,8 @@ import { DeleteAccountDto } from './dto/delete-account.dto';
  */
 @Injectable()
 export class AccountDeletionService {
+  private readonly logger = new Logger(AccountDeletionService.name);
+
   constructor(
     private readonly prisma: PrismaService,
     private readonly phoneVerification: PhoneVerificationService,
@@ -31,6 +35,7 @@ export class AccountDeletionService {
     private readonly disconnect: ProviderDisconnectService,
     private readonly accounts: AccountsService,
     private readonly eventEmitter: EventEmitter2,
+    private readonly storage: StorageService,
   ) {}
 
   async deleteAccount(
@@ -44,8 +49,8 @@ export class AccountDeletionService {
       );
     }
 
-    const { events, loginMethods } = await this.prisma.$transaction(
-      async (transaction) => {
+    const { events, loginMethods, withdrawnCertificateKeys } =
+      await this.prisma.$transaction(async (transaction) => {
         const now = new Date();
 
         // 1. The account lock, before anything else (the lock order is
@@ -84,6 +89,8 @@ export class AccountDeletionService {
           select: { id: true, companyId: true },
         });
         const events: LeaveOutcome['events'] = [];
+        // a waiting company request is withdrawn: its file goes after the commit
+        const withdrawnCertificateKeys: string[] = [];
         for (const profile of profiles) {
           if (profile.companyId === null) {
             continue; // only the admin's profile has no company
@@ -95,6 +102,9 @@ export class AccountDeletionService {
             reason: 'ACCOUNT_DELETED',
           });
           events.push(...outcome.events);
+          if (outcome.withdrawnCertificateKey !== null) {
+            withdrawnCertificateKeys.push(outcome.withdrawnCertificateKey);
+          }
         }
 
         // 4. The login methods: read first (the disconnects after the
@@ -132,17 +142,36 @@ export class AccountDeletionService {
           data: { deletedAt: now, lastProfileId: null },
         });
 
-        return { events: events, loginMethods: loginMethods };
-      },
-    );
+        return {
+          events: events,
+          loginMethods: loginMethods,
+          withdrawnCertificateKeys: withdrawnCertificateKeys,
+        };
+      });
 
     // Only now, after the commit: never announce a deletion that rolled back,
-    // and never make a provider forget an account that still exists.
+    // never delete a file a rolled-back request still needs, and never make a
+    // provider forget an account that still exists.
     for (const event of events) {
       this.eventEmitter.emit(event.name, event.payload);
     }
+    for (const key of withdrawnCertificateKeys) {
+      await this.deleteCertificateQuietly(key); // never throws
+    }
     for (const loginMethod of loginMethods) {
       await this.disconnect.disconnectQuietly(loginMethod); // never throws
+    }
+  }
+
+  /** Best-effort: the deletion is already committed; a stray file is only logged. */
+  private async deleteCertificateQuietly(key: string): Promise<void> {
+    try {
+      await this.storage.deleteObject(key);
+    } catch (error) {
+      const reason = error instanceof Error ? error.message : String(error);
+      this.logger.warn(
+        `Could not delete the certificate ${key} of a withdrawn company: ${reason}`,
+      );
     }
   }
 }

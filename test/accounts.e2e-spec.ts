@@ -488,6 +488,44 @@ describe('Join or create a company from a sign-in (e2e)', () => {
       expect(again.status).toBe(201);
     });
 
+    it("the founder's GET /me/requests: the new request WAITING, the refused one DECLINED with its name and 반려 사유, newest first", async () => {
+      const response = await request(http)
+        .get('/me/requests')
+        .set(...auth(reviewee.accessToken)) // signup's token: no company open
+        .expect(200);
+      const requests = response.body as Array<{
+        profileId: string;
+        company: { id: string; name: string };
+        kind: string;
+        status: string;
+        declinedAt: string | null;
+        message: string | null;
+      }>;
+
+      expect(
+        requests.map((entry) => [entry.company.name, entry.kind, entry.status]),
+      ).toEqual([
+        ['Reviewed Co, second try', 'create', 'WAITING'],
+        ['Reviewed Co', 'create', 'DECLINED'], // deleted, and still named
+      ]);
+      expect(requests[0]).toMatchObject({ declinedAt: null, message: null });
+      expect(requests[1]).toMatchObject({
+        profileId: revieweeProfileId,
+        company: { id: revieweeCompanyId },
+        message: reason,
+      });
+      expect(requests[1].declinedAt).not.toBeNull();
+    });
+
+    it('the platform admin has no requests: []', async () => {
+      const response = await request(http)
+        .get('/me/requests')
+        .set(...auth(adminAccess))
+        .expect(200);
+
+      expect(response.body).toEqual([]);
+    });
+
     it('approve and refuse at the same moment: exactly one wins', async () => {
       const racer = await signUp(`review-racer@${domain}`);
       const created = await createCompany(

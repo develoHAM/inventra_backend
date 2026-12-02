@@ -1,13 +1,26 @@
 import { Injectable } from '@nestjs/common';
 import { PrismaService } from '../prisma/prisma.service';
 import { Prisma } from '../generated/prisma/client';
-import { ProfileStatus } from '../generated/prisma/enums';
+import {
+  MembershipChangeReason,
+  ProfileStatus,
+} from '../generated/prisma/enums';
 import { StorageService } from '../storage/storage.service';
 import type {
   CompanyProfileRow,
   CompanyProfileView,
   OpenProfileSummary,
 } from './company-profile-view';
+
+/** One of the account's requests, as GET /me/requests shows it. */
+export interface AccountRequestView {
+  profileId: string;
+  company: { id: string; name: string };
+  kind: 'create' | 'join'; // a founder's company request, or a join request
+  status: 'WAITING' | 'DECLINED';
+  declinedAt: Date | null;
+  message: string | null; // the 반려 사유, when one was written
+}
 
 /** Sign-ins (accounts) and which of their company profiles to open. */
 @Injectable()
@@ -108,6 +121,61 @@ export class AccountsService {
       },
     });
     return Promise.all(rows.map((row) => this.toCompanyProfileView(row)));
+  }
+
+  /**
+   * GET /me/requests: the account's waiting and declined requests, newest
+   * first, each with the decision's time and 반려 사유. Readable in the app,
+   * because someone may have neither a contact email nor a signed-in device.
+   */
+  async listRequests(accountId: string): Promise<AccountRequestView[]> {
+    const rows = await this.prisma.profile.findMany({
+      where: {
+        accountId: accountId,
+        deletedAt: null,
+        // a withdrawn request (DEACTIVATED) isn't one any more
+        status: {
+          in: [ProfileStatus.PENDING_APPROVAL, ProfileStatus.REJECTED],
+        },
+      },
+      orderBy: { createdAt: 'desc' },
+      select: {
+        id: true,
+        status: true,
+        role: { select: { code: true } },
+        // no deletedAt filter: a refused company is deleted, and keeps its name
+        company: { select: { id: true, name: true } },
+        // the decision: the latest DECLINED row, in the same query
+        membershipChanges: {
+          where: { reason: MembershipChangeReason.DECLINED },
+          orderBy: { createdAt: 'desc' },
+          take: 1,
+          select: { createdAt: true, message: true },
+        },
+      },
+    });
+
+    // only the admin's profile has no company, and it is never waiting or declined
+    return rows.flatMap((row): AccountRequestView[] => {
+      if (row.company === null) {
+        return [];
+      }
+      const decision = row.membershipChanges[0];
+      return [
+        {
+          profileId: row.id,
+          company: row.company,
+          // a founder has the OWNER role from the start; a join request has none
+          kind: row.role?.code === 'OWNER' ? 'create' : 'join',
+          status:
+            row.status === ProfileStatus.PENDING_APPROVAL
+              ? 'WAITING'
+              : 'DECLINED',
+          declinedAt: decision?.createdAt ?? null,
+          message: decision?.message ?? null,
+        },
+      ];
+    });
   }
 
   /**

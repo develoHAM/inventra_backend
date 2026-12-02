@@ -19,7 +19,7 @@ import type { AuthAccount } from '../auth/types/auth-account';
 
 describe('AccountsController', () => {
   let controller: AccountsController;
-  let accounts: { listCompanies: jest.Mock };
+  let accounts: { listCompanies: jest.Mock; listRequests: jest.Mock };
   let accountCompanies: { join: jest.Mock; create: jest.Mock };
 
   // joining and creating are for a sign-in with no company open (yet)
@@ -29,7 +29,10 @@ describe('AccountsController', () => {
     Reflect.getMetadata(key, AccountsController.prototype[method]);
 
   beforeEach(() => {
-    accounts = { listCompanies: jest.fn().mockResolvedValue([]) };
+    accounts = {
+      listCompanies: jest.fn().mockResolvedValue([]),
+      listRequests: jest.fn().mockResolvedValue([]),
+    };
     accountCompanies = {
       join: jest.fn().mockResolvedValue({ profileId: 'profile-new' }),
       create: jest.fn().mockResolvedValue({ profileId: 'profile-new' }),
@@ -47,7 +50,7 @@ describe('AccountsController', () => {
     );
   });
 
-  it.each(['listCompanies', 'join', 'create'] as const)(
+  it.each(['listCompanies', 'listRequests', 'join', 'create'] as const)(
     '%s needs a sign-in but no permission (not public, no @RequirePermissions)',
     (method) => {
       expect(metadata(IS_PUBLIC_KEY, method)).toBeUndefined();
@@ -57,6 +60,7 @@ describe('AccountsController', () => {
 
   it.each([
     ['listCompanies', RequestMethod.GET, 'companies'],
+    ['listRequests', RequestMethod.GET, 'requests'],
     ['join', RequestMethod.POST, 'companies/join'],
     ['create', RequestMethod.POST, 'companies'],
   ] as const)('%s is %s /me/%s', (method, httpMethod, path) => {
@@ -75,6 +79,12 @@ describe('AccountsController', () => {
     await controller.listCompanies(account);
 
     expect(accounts.listCompanies).toHaveBeenCalledWith('account-1');
+  });
+
+  it("GET /me/requests lists the caller's own waiting and declined requests", async () => {
+    await controller.listRequests(account);
+
+    expect(accounts.listRequests).toHaveBeenCalledWith('account-1');
   });
 
   it('POST /me/companies/join passes the account from the JWT and the body', async () => {

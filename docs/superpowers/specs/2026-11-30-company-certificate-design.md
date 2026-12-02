@@ -1,7 +1,7 @@
 # The Business Registration Certificate (사업자등록증): Design
 
 **Date:** 2026-11-30
-**Status:** approved by the user 2026-11-30, after a builder check and two revisions (refusal messages with `GET /me/requests`; a withdrawn request's file deleted; a withdrawal only ever withdraws). Plan: `docs/superpowers/plans/2026-11-30-company-certificate.md`.
+**Status:** approved by the user 2026-11-30, after a builder check and two revisions (refusal messages with `GET /me/requests`; a withdrawn request's file deleted; a withdrawal only ever withdraws); **built** 2026-12-02. "As built" at the end lists the deviations, including a third revision: withdrawing has its own endpoint. Plan: `docs/superpowers/plans/2026-11-30-company-certificate.md`.
 **Second of three** pieces the user picked, in this order: declining a join request (built), the certificate, changing your phone number.
 
 ---
@@ -174,6 +174,8 @@ Emails are plain text (`email.channel.ts` sends `text`), so the message goes in 
 
 ### The founder withdrawing (now freeing the number, and only ever withdrawing)
 
+> **Revised while building** (the user, 2026-12-02): withdrawing has its own endpoint, `POST /profiles/me/withdraw`, and `leave` is for members only, so the intent travels in the URL instead of being read from `caller.status`. See "As built".
+
 A waiting founder who leaves (`POST /profiles/me/leave`) closes their company (`deletedAt`), as today. Because it was never approved, the new index stops counting it, so the tax ID is free again. **After the commit, its certificate file is deleted** (best-effort, logged), as after a refusal (the user, 2026-11-30). For that, the leave outcome reports the closed company's `certificateKey` when the closing was a withdrawal (never approved); an approved company that closes keeps its file.
 
 **A withdrawal only ever withdraws** (the user's call, 2026-11-30, raised by the builder check). Today `leave` decides what it means from the leaver's status **when it runs**, re-read under the company lock: waiting → withdraw the request; ACTIVE → leave the company. If the admin approves in the gap between the founder pressing "withdraw" and the server running it, the same press becomes "the last owner leaves", which closes the just-approved company, and an approved-then-closed company keeps its tax ID forever.
@@ -250,3 +252,17 @@ So `leave` now carries the status the person had **when they asked**: `leaveInTr
 - DTO and service method names beyond those above; the list's exact field order.
 - Whether the file extension comes from the validated MIME type or the original name (the MIME type is safer).
 - Log wording for a failed file deletion.
+
+## As built (2026-12-02)
+
+- **Withdrawing has its own endpoint** (the user's call, 2026-12-02, a third revision). `caller.status` is read when the request reaches the server, so an approval landing between the app showing "waiting" and the founder's tap arriving would still have turned "withdraw" into "the last owner leaves". Now:
+  - **`POST /profiles/me/withdraw`** → 204, only ever a withdrawal: `expectedStatus: PENDING_APPROVAL`, checked under the company lock (a founder or requester approved a moment ago → 409 `This member was just changed; reload`, nothing changes). The admin → 403 `The platform admin has no request to withdraw`.
+  - **`POST /profiles/me/leave`** is for members: `expectedStatus: ACTIVE`; a waiting caller → 400 `To withdraw a waiting request, use POST /profiles/me/withdraw` (a status never goes from ACTIVE back to waiting, so that's the app calling the wrong one, not a race). A breaking change.
+  - `GET /profiles/me/leave-preview` is unchanged: for a waiting founder it still says the company request will close, which the withdraw confirmation needs.
+- **The leaver's write is guarded on the exact status re-read** (found while building). Approving a join request doesn't take the company lock, so it can land between the procedure's re-read and its write; the old guard (`status IN <the way out's allowed statuses>`) then matched the now-ACTIVE row and deactivated it as a withdrawal (no history, the new branch assignment left live, the approval already announced). Now `status: leaver.status`: count 0 → 409. It applies to every way out (leave, withdraw, removal, account deletion).
+- **Only withdraw and account deletion delete a file.** A member's company was approved, so `leave` never closes one with a file to delete. The procedure reads `approvedAt` and `certificateKey` from the closing write itself (`updateManyAndReturn`).
+- **`GET /me/requests`** also returns each request's `profileId`.
+- **The e2e's 403 test for the review uses its own owner:** `/auth/switch` revokes the refresh token it's given, so switching with a session another test reuses ends that account's sessions (a reused revoked token is treated as stolen).
+- **The listener reads a refused company's name without a `deletedAt` filter** (it's soft-deleted by then).
+- **Deploy:** `npm run seed` adds `companies.refuse`; until then the admin gets 403 on refuse.
+- **Tests:** 1501 unit (100 suites, 75 new over the piece), 357 e2e (18 suites, 23 new), measured 2026-12-02.

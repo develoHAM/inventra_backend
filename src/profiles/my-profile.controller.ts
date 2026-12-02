@@ -49,13 +49,16 @@ export class MyProfileController {
     return this.myProfile.setMyContactEmail(caller, dto);
   }
 
-  /** What leaving would need: a successor? would the company close? */
+  /**
+   * What leaving would need: a successor? would the company close? For a
+   * waiting profile: what withdrawing would do.
+   */
   @Get('leave-preview')
   leavePreview(@CurrentProfile() caller: AuthProfile): Promise<LeavePreview> {
     return this.leaving.preview(caller);
   }
 
-  /** Leave this company (a waiting profile withdraws its request). */
+  /** Leave this company, as a member (a waiting request is withdrawn instead). */
   @Post('leave')
   @HttpCode(HttpStatus.OK) // a summary of what happened; nothing is created
   leave(
@@ -63,5 +66,15 @@ export class MyProfileController {
     @Body() dto: LeaveCompanyDto,
   ): Promise<LeaveSummary> {
     return this.leaving.leave(caller, dto);
+  }
+
+  /**
+   * Withdraw this waiting request: to join, or your company request. Only
+   * ever a withdrawal: approved a moment ago → 409, and nothing changes.
+   */
+  @Post('withdraw')
+  @HttpCode(HttpStatus.NO_CONTENT) // the request is gone: nothing to return
+  withdraw(@CurrentProfile() caller: AuthProfile): Promise<void> {
+    return this.leaving.withdraw(caller);
   }
 }

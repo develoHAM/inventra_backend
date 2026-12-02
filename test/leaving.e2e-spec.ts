@@ -4,6 +4,7 @@ import { jest } from '@jest/globals';
 import request from 'supertest';
 import { AppModule } from '../src/app.module';
 import { PrismaService } from '../src/prisma/prisma.service';
+import { StorageService } from '../src/storage/storage.service';
 import { FakeSocialVerifier } from '../src/social-auth/verifiers/fake.verifier';
 import { testPhones, verifiedPhoneToken } from './helpers/phone';
 import {
@@ -55,6 +56,13 @@ describe('Leaving (e2e)', () => {
       .post('/profiles/me/leave')
       .set(...auth(access))
       .send(body);
+
+  // A waiting request (to join, or a founder's company request) is withdrawn
+  // here, never through leave: the endpoint carries the intent.
+  const withdraw = (access: string) =>
+    request(http)
+      .post('/profiles/me/withdraw')
+      .set(...auth(access));
 
   const removeMember = (access: string, profileId: string) =>
     request(http)
@@ -407,9 +415,8 @@ describe('Leaving (e2e)', () => {
     it('a waiting newcomer withdraws their request: DEACTIVATED, nothing recorded', async () => {
       const waiting = await accounts.pendingMember(owner.joinCode, 'waiting2b');
 
-      const left = await leave(waiting.access).expect(200);
+      await withdraw(waiting.access).expect(204);
 
-      expect(left.body).toEqual({ companyClosed: false, newOwner: null });
       expect((await profileOf(waiting.profileId)).status).toBe('DEACTIVATED');
       expect(await historyOf(waiting.profileId)).toEqual([]);
     });
@@ -623,6 +630,124 @@ describe('Leaving (e2e)', () => {
         .attach('certificate', CERTIFICATE_PNG, 'certificate.png')
         .expect(409);
       expect(messageOf(refused)).toBe('Tax ID already registered');
+    });
+  });
+
+  describe('withdrawing a request only ever withdraws (the certificate piece)', () => {
+    let owner13: OwnerSetup; // an approved company, for join requests
+
+    const approveCompany = (companyId: string) =>
+      request(http)
+        .patch(`/companies/${companyId}/approve`)
+        .set(...auth(adminAccess));
+
+    beforeAll(async () => {
+      owner13 = await accounts.registerOwner(adminAccess, 13);
+    });
+
+    it('a waiting request is withdrawn, never left: leave → 400 pointing to withdraw, and it still waits', async () => {
+      const waiting = await accounts.pendingMember(owner13.joinCode, 'wait13');
+
+      const refused = await leave(waiting.access).expect(400);
+
+      expect(messageOf(refused)).toBe(
+        'To withdraw a waiting request, use POST /profiles/me/withdraw',
+      );
+      expect((await profileOf(waiting.profileId)).status).toBe(
+        'PENDING_APPROVAL',
+      );
+    });
+
+    it('a member has nothing to withdraw: withdraw → 409, and the company stays open', async () => {
+      const refused = await withdraw(owner13.access).expect(409);
+
+      expect(messageOf(refused)).toBe('This member was just changed; reload');
+      expect((await profileOf(owner13.profileId)).status).toBe('ACTIVE');
+      const company = await prisma.company.findUniqueOrThrow({
+        where: { id: owner13.companyId },
+      });
+      expect(company.deletedAt).toBeNull();
+    });
+
+    it('a founder withdraws: the company closes unapproved, its certificate is deleted, and its tax ID is free again', async () => {
+      const founder = await accounts.pendingOwner(11);
+      const { certificateKey } = await prisma.company.findUniqueOrThrow({
+        where: { id: founder.companyId },
+      });
+      const storage = app.get(StorageService);
+      await expect(storage.objectExists(certificateKey!)).resolves.toBe(true);
+
+      await withdraw(founder.access).expect(204);
+
+      const company = await prisma.company.findUniqueOrThrow({
+        where: { id: founder.companyId },
+      });
+      expect(company.deletedAt).not.toBeNull();
+      expect(company.approvedAt).toBeNull();
+      await expect(storage.objectExists(certificateKey!)).resolves.toBe(false);
+      // someone else asks with the same number: the withdrawn request no longer holds it
+      const newcomer = await signUp(app, nextPhone, {
+        email: 'again11@lv.test',
+        password: 'password123',
+      });
+      await request(http)
+        .post('/me/companies')
+        .set(...auth(newcomer.accessToken))
+        .field('companyName', 'Leaving Co 11 again')
+        .field('taxId', taxIdOf(11))
+        .field('ownerName', 'Again Eleven')
+        .attach('certificate', CERTIFICATE_PNG, 'certificate.png')
+        .expect(201);
+    });
+
+    // A race's loser may get 400 or 409; what matters is that exactly one
+    // succeeds, and what the database then says. Whichever request lands
+    // first, a withdrawal can only withdraw: the endpoint says so.
+    it('the admin approves at the moment the founder withdraws: exactly one wins, and never an approved company that then closed (Review Focus 4)', async () => {
+      const founder = await accounts.pendingOwner(12);
+
+      const [withdrawn, approved] = await Promise.all([
+        withdraw(founder.access),
+        approveCompany(founder.companyId),
+      ]);
+
+      const succeeded = [withdrawn.status, approved.status].filter(
+        (status) => status < 300,
+      );
+      expect(succeeded).toHaveLength(1);
+      const company = await prisma.company.findUniqueOrThrow({
+        where: { id: founder.companyId },
+      });
+      // approved and open, or withdrawn (closed, never approved): never both
+      expect(company.approvedAt !== null).toBe(company.deletedAt === null);
+      expect(company.approvedAt !== null).toBe(approved.status === 200);
+    });
+
+    it('an owner approves a join request at the moment its sender withdraws it: exactly one wins, never "approved, then left"', async () => {
+      const sender = await accounts.pendingMember(owner13.joinCode, 'sender13');
+      const staffRoleId = await roleIdOf('STAFF');
+
+      const [withdrawn, approved] = await Promise.all([
+        withdraw(sender.access),
+        request(http)
+          .patch(`/profiles/${sender.profileId}/approve`)
+          .set(...auth(owner13.access))
+          .send({ roleId: staffRoleId, cornerId: null }),
+      ]);
+
+      const succeeded = [withdrawn.status, approved.status].filter(
+        (status) => status < 300,
+      );
+      expect(succeeded).toHaveLength(1);
+      const outcome = {
+        status: (await profileOf(sender.profileId)).status,
+        history: (await historyOf(sender.profileId)).map((row) => row.reason),
+      };
+      expect(outcome).toEqual(
+        approved.status === 200
+          ? { status: 'ACTIVE', history: ['APPROVED'] } // and no LEFT_COMPANY after it
+          : { status: 'DEACTIVATED', history: [] }, // a withdrawal records nothing
+      );
     });
   });
 

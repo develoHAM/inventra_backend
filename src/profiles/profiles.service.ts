@@ -29,6 +29,7 @@ import type { RoleChangeDecision } from './member-rules';
 import type { MemberRow, ProfileRow, ProfileView } from './profile-view';
 import { ApproveProfileDto } from './dto/approve-profile.dto';
 import { ChangeRoleDto } from './dto/change-role.dto';
+import { DeclineRequestDto } from './dto/decline-request.dto';
 import { ListProfilesQueryDto } from './dto/list-profiles-query.dto';
 import { HistoryQueryDto } from '../membership-history/dto/history-query.dto';
 import type { MembershipHistoryPage } from '../membership-history/membership-change-view';
@@ -272,7 +273,11 @@ export class ProfilesService {
    * a waiting join request. It becomes REJECTED, which frees its slot
    * (UQ_profiles_account_company), so the person can ask again later.
    */
-  async decline(caller: AuthProfile, profileId: string): Promise<void> {
+  async decline(
+    caller: AuthProfile,
+    profileId: string,
+    dto: DeclineRequestDto,
+  ): Promise<void> {
     // The role, not just the permission: a personal GRANT of profiles.decline
     // gets a manager past the guard, but never past this. A request has no
     // branch yet, so a manager's decline couldn't be kept to their own.
@@ -306,6 +311,7 @@ export class ProfilesService {
     // The target's company, not the caller's: the admin has none. A const
     // keeps the narrowing (not null) inside the closure below.
     const companyId = target.companyId;
+    const message = dto.reason ?? null;
 
     await this.prisma.$transaction(async (transaction) => {
       // The conditions again, at the moment of writing: an approval, another
@@ -323,7 +329,9 @@ export class ProfilesService {
         throw new ConflictException('This member was just changed; reload');
       }
 
-      // Who declined it, and when: no role or branch on either side.
+      // Who declined it, when, and why: no role or branch on either side.
+      // The message is stored with the decision, so the requester can read
+      // it in the app even with no email or device (GET /me/requests).
       await this.history.record(transaction, [
         {
           companyId: companyId,
@@ -334,6 +342,7 @@ export class ProfilesService {
           fromCornerId: null,
           toCornerId: null,
           changedByProfileId: caller.id,
+          message: message,
         },
       ]);
     });
@@ -343,6 +352,7 @@ export class ProfilesService {
       companyId: companyId,
       memberProfileId: target.id,
       declinedByProfileId: caller.id,
+      reason: message,
     };
     this.eventEmitter.emit(NotificationEvent.MEMBER_DECLINED, event);
   }

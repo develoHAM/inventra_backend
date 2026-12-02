@@ -2,6 +2,7 @@ import {
   BadRequestException,
   ConflictException,
   ForbiddenException,
+  Logger,
   UnauthorizedException,
 } from '@nestjs/common';
 import { EventEmitter2 } from '@nestjs/event-emitter';
@@ -12,6 +13,7 @@ import { LeavingService } from '../profiles/leaving.service';
 import type { LeaveOutcome } from '../profiles/leaving.service';
 import { ProviderDisconnectService } from '../social-auth/provider-disconnect.service';
 import { AccountsService } from '../accounts/accounts.service';
+import { StorageService } from '../storage/storage.service';
 import type { AuthAccount } from '../auth/types/auth-account';
 import {
   PhoneVerificationPurpose,
@@ -42,6 +44,8 @@ describe('AccountDeletionService', () => {
   let disconnect: { disconnectQuietly: jest.Mock };
   let accounts: { isPlatformAdmin: jest.Mock };
   let eventEmitter: { emit: jest.Mock };
+  let storage: { deleteObject: jest.Mock };
+  let warn: jest.SpyInstance;
   /** The order things happened in: the lock, each step, the commit, events, disconnects. */
   let timeline: string[];
   /** What the account lock returns: [] when the account is already deleted. */
@@ -81,6 +85,7 @@ describe('AccountDeletionService', () => {
     'han-a': {
       summary: { companyClosed: false, newOwner: null },
       events: [leftA],
+      withdrawnCertificateKey: null,
     },
     'han-b': {
       summary: {
@@ -88,7 +93,15 @@ describe('AccountDeletionService', () => {
         newOwner: { profileId: 'lee', name: 'Lee', picked: 'AUTO' },
       },
       events: [newOwnerB, leftB],
+      withdrawnCertificateKey: null,
     },
+  };
+  // Han's other try: Company C, a founder's request still waiting, which
+  // leaving withdraws (closed, never approved, its file named).
+  const withdrawnC: LeaveOutcome = {
+    summary: { companyClosed: true, newOwner: null },
+    events: [],
+    withdrawnCertificateKey: 'companies/company-c/certificate.pdf',
   };
 
   beforeEach(() => {
@@ -171,7 +184,17 @@ describe('AccountDeletionService', () => {
         return true;
       }),
     };
-    // constructor order: (prisma, phoneVerification, leaving, disconnect, accounts, eventEmitter)
+    storage = {
+      deleteObject: jest.fn((key: string) => {
+        timeline.push(`delete ${key}`);
+        return Promise.resolve();
+      }),
+    };
+    warn = jest
+      .spyOn(Logger.prototype, 'warn')
+      .mockImplementation(() => undefined);
+    // constructor order: (prisma, phoneVerification, leaving, disconnect,
+    // accounts, eventEmitter, storage)
     service = new AccountDeletionService(
       prisma as unknown as PrismaService,
       phoneVerification as unknown as PhoneVerificationService,
@@ -179,6 +202,7 @@ describe('AccountDeletionService', () => {
       disconnect as unknown as ProviderDisconnectService,
       accounts as unknown as AccountsService,
       eventEmitter as unknown as EventEmitter2,
+      storage as unknown as StorageService,
     );
   });
 
@@ -315,6 +339,7 @@ describe('AccountDeletionService', () => {
       'leave company-a',
       'leave company-b',
     ]);
+    expect(storage.deleteObject).not.toHaveBeenCalled();
   });
 
   it('no company left to leave (all DEACTIVATED already) → the sign-in is still deleted', async () => {
@@ -376,5 +401,45 @@ describe('AccountDeletionService', () => {
       [loginRows[0]],
       [loginRows[1]],
     ]);
+  });
+
+  describe('a waiting company request among them (a withdrawal)', () => {
+    beforeEach(() => {
+      tx.profile.findMany.mockResolvedValue([
+        ...profileRows,
+        { id: 'han-c', companyId: 'company-c' },
+      ]);
+      outcomes['han-c'] = withdrawnC;
+    });
+
+    afterEach(() => {
+      delete outcomes['han-c'];
+    });
+
+    it("after the commit: the events, then the withdrawn request's certificate, then the disconnects", async () => {
+      await service.deleteAccount(han, dto);
+
+      expect(storage.deleteObject).toHaveBeenCalledTimes(1);
+      expect(timeline.slice(timeline.indexOf('commit'))).toEqual([
+        'commit',
+        'emit member.left',
+        'emit member.roleChanged',
+        'emit member.left',
+        'delete companies/company-c/certificate.pdf',
+        'disconnect local',
+        'disconnect kakao',
+      ]);
+    });
+
+    it('a failing delete is only logged: the account is already deleted, and the disconnects still run', async () => {
+      storage.deleteObject.mockRejectedValue(new Error('storage down'));
+
+      await expect(service.deleteAccount(han, dto)).resolves.toBeUndefined();
+
+      expect(warn).toHaveBeenCalledWith(
+        expect.stringContaining('companies/company-c/certificate.pdf'),
+      );
+      expect(disconnect.disconnectQuietly).toHaveBeenCalledTimes(2);
+    });
   });
 });

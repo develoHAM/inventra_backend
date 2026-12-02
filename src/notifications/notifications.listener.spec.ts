@@ -662,6 +662,7 @@ describe('NotificationsListener', () => {
       companyId: 'company-1',
       memberProfileId: 'requester-1',
       declinedByProfileId: 'owner-1',
+      reason: '이번 달은 채용 계획이 없습니다.',
     };
 
     it('tells the requester straight by id: their profile is REJECTED now, and only the recipient lookups filter that out', async () => {
@@ -675,7 +676,11 @@ describe('NotificationsListener', () => {
         profileIds: ['requester-1'],
         excludeProfileId: 'owner-1',
         eventType: NotificationEvent.MEMBER_DECLINED,
-        message: notificationTemplates.memberDeclined('UPL Co'),
+        // the 반려 사유 travels in the event, into the message
+        message: notificationTemplates.memberDeclined(
+          'UPL Co',
+          '이번 달은 채용 계획이 없습니다.',
+        ),
         data: { companyId: 'company-1' },
       });
       expect(notifications.findCompanyOwnerIds).not.toHaveBeenCalled();
@@ -692,10 +697,21 @@ describe('NotificationsListener', () => {
 
   describe('memberDeclined template', () => {
     it('names the company (반려), and says how to ask again', () => {
-      expect(notificationTemplates.memberDeclined('UPL Co')).toEqual({
+      expect(notificationTemplates.memberDeclined('UPL Co', null)).toEqual({
         subject: '[Inventra] 가입 요청이 반려되었습니다',
         body: 'UPL Co 가입 요청이 반려되었습니다. 다시 요청하려면 초대 코드로 가입을 요청해 주세요.',
       });
+    });
+
+    it('with a 반려 사유: the same body, plus the message on a second line', () => {
+      expect(
+        notificationTemplates.memberDeclined(
+          'UPL Co',
+          '이번 달은 채용 계획이 없습니다.',
+        ).body,
+      ).toBe(
+        'UPL Co 가입 요청이 반려되었습니다. 다시 요청하려면 초대 코드로 가입을 요청해 주세요.\n반려 사유: 이번 달은 채용 계획이 없습니다.',
+      );
     });
   });
 

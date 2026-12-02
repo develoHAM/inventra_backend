@@ -749,9 +749,11 @@ describe('ProfilesService', () => {
       });
     });
 
-    it('an owner declines a join request in their company: a scoped lookup, one guarded write, one history row, then the event', async () => {
+    it('an owner declines a join request in their company: a scoped lookup, one guarded write, one history row holding the 반려 사유, then the event', async () => {
       await expect(
-        service.decline(owner, 'requester-1'),
+        service.decline(owner, 'requester-1', {
+          reason: '이번 달은 채용 계획이 없습니다.',
+        }),
       ).resolves.toBeUndefined();
 
       expect(prisma.profile.findFirst).toHaveBeenCalledWith({
@@ -777,6 +779,7 @@ describe('ProfilesService', () => {
           fromCornerId: null,
           toCornerId: null,
           changedByProfileId: 'owner-1',
+          message: '이번 달은 채용 계획이 없습니다.', // stored with the decision
         },
       ]);
       expect(eventEmitter.emit).toHaveBeenCalledWith(
@@ -785,6 +788,7 @@ describe('ProfilesService', () => {
           companyId: 'company-1',
           memberProfileId: 'requester-1',
           declinedByProfileId: 'owner-1',
+          reason: '이번 달은 채용 계획이 없습니다.', // and sent with the notification
         },
       );
       // the event only after the commit: never announce a decline that rolled back
@@ -796,7 +800,7 @@ describe('ProfilesService', () => {
         requestRow({ companyId: 'company-7' }),
       );
 
-      await service.decline(admin, 'requester-1');
+      await service.decline(admin, 'requester-1', {});
 
       expect(prisma.profile.findFirst).toHaveBeenCalledWith({
         where: { id: 'requester-1', deletedAt: null },
@@ -806,6 +810,7 @@ describe('ProfilesService', () => {
         expect.objectContaining({
           companyId: 'company-7',
           changedByProfileId: 'admin-1',
+          message: null, // no 반려 사유 written
         }),
       ]);
       expect(eventEmitter.emit).toHaveBeenCalledWith(
@@ -814,6 +819,7 @@ describe('ProfilesService', () => {
           companyId: 'company-7',
           memberProfileId: 'requester-1',
           declinedByProfileId: 'admin-1',
+          reason: null,
         },
       );
     });
@@ -824,7 +830,9 @@ describe('ProfilesService', () => {
     ])(
       '%s → 403, even holding a personal GRANT of profiles.decline: the role, not just the permission; no query made',
       async (_label, caller) => {
-        await expect(service.decline(caller, 'requester-1')).rejects.toThrow(
+        await expect(
+          service.decline(caller, 'requester-1', {}),
+        ).rejects.toThrow(
           new ForbiddenException(
             'Only owners and the admin can decline join requests',
           ),
@@ -841,7 +849,7 @@ describe('ProfilesService', () => {
         kind === null ? null : requestRow({ companyId: null }),
       );
 
-      await expect(service.decline(owner, 'requester-1')).rejects.toThrow(
+      await expect(service.decline(owner, 'requester-1', {})).rejects.toThrow(
         new NotFoundException('Member not found'),
       );
       expect(prisma.$transaction).not.toHaveBeenCalled();
@@ -861,7 +869,7 @@ describe('ProfilesService', () => {
     ])('%s → 400, nothing written', async (_label, overrides) => {
       prisma.profile.findFirst.mockResolvedValue(requestRow(overrides));
 
-      await expect(service.decline(owner, 'requester-1')).rejects.toThrow(
+      await expect(service.decline(owner, 'requester-1', {})).rejects.toThrow(
         new BadRequestException('Only a join request can be declined'),
       );
       expect(prisma.$transaction).not.toHaveBeenCalled();
@@ -870,7 +878,7 @@ describe('ProfilesService', () => {
     it('approved, declined or withdrawn meanwhile (the guarded write counts 0) → 409; no history row, nothing sent', async () => {
       tx.profile.updateMany.mockResolvedValue({ count: 0 });
 
-      await expect(service.decline(owner, 'requester-1')).rejects.toThrow(
+      await expect(service.decline(owner, 'requester-1', {})).rejects.toThrow(
         new ConflictException('This member was just changed; reload'),
       );
       expect(history.record).not.toHaveBeenCalled();

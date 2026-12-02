@@ -93,6 +93,7 @@ export interface MemberDeclinedEvent {
   companyId: string;
   memberProfileId: string;
   declinedByProfileId: string; // an owner, or the platform admin
+  reason: string | null; // the 반려 사유, when one was written
 }
 
 /** About the sign-in itself, not a company: notified to the account. */

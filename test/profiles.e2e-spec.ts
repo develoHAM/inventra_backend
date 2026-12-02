@@ -1551,10 +1551,11 @@ describe('Members (e2e)', () => {
     let kim5: MemberSetup; // asks, is declined, asks again
     let kimSession: Session; // Kim's sign-in once the declined request is gone
 
-    const decline = (access: string, profileId: string) =>
+    const decline = (access: string, profileId: string, body: object = {}) =>
       request(http)
         .patch(`/profiles/${profileId}/decline`)
-        .set('Authorization', `Bearer ${access}`);
+        .set('Authorization', `Bearer ${access}`)
+        .send(body);
 
     const listIds = async (access: string, query = '') =>
       (
@@ -1691,6 +1692,65 @@ describe('Members (e2e)', () => {
       expect(waiting).not.toContain(kim5.profileId);
     });
 
+    it("the owner declines with a 반려 사유: it's on the DECLINED row, in the notification, and in the requester's GET /me/requests", async () => {
+      const jung5 = await accounts.pendingMember(owner5.joinCode, 'jung5', {
+        contactEmail: true,
+      });
+      const reason = '이번 달은 채용 계획이 없습니다.';
+
+      await decline(owner5.access, jung5.profileId, {
+        reason: `  ${reason}  `,
+      }).expect(204);
+
+      const row = await prisma.membershipChange.findFirstOrThrow({
+        where: { profileId: jung5.profileId, reason: 'DECLINED' },
+      });
+      expect(row.message).toBe(reason); // trimmed
+      await waitFor(() =>
+        prisma.notification.findFirst({
+          where: {
+            recipientProfileId: jung5.profileId,
+            eventType: 'member.declined',
+            body: { contains: `반려 사유: ${reason}` },
+          },
+        }),
+      );
+      // Their session on the request is over; a refresh opens no company,
+      // which is all GET /me/requests needs.
+      const refreshed = await request(http)
+        .post('/auth/refresh')
+        .send({ refreshToken: jung5.refreshToken })
+        .expect(201);
+      const requests = await request(http)
+        .get('/me/requests')
+        .set(
+          'Authorization',
+          `Bearer ${(refreshed.body as { accessToken: string }).accessToken}`,
+        )
+        .expect(200);
+      const anyTimestamp: unknown = expect.any(String);
+      expect(requests.body).toEqual([
+        {
+          profileId: jung5.profileId,
+          company: { id: owner5.companyId, name: 'Members Co 5' },
+          kind: 'join',
+          status: 'DECLINED',
+          declinedAt: anyTimestamp,
+          message: reason,
+        },
+      ]);
+    });
+
+    it('a 반려 사유 over 500 characters → 400, and the request still waits', async () => {
+      const yoon5 = await accounts.pendingMember(owner5.joinCode, 'yoon5');
+
+      await decline(owner5.access, yoon5.profileId, {
+        reason: '가'.repeat(501),
+      }).expect(400);
+
+      expect(await statusOf(yoon5.profileId)).toBe('PENDING_APPROVAL');
+    });
+
     it('the admin declines a request in any company', async () => {
       const lee5 = await accounts.pendingMember(owner5.joinCode, 'lee5');
 
@@ -1735,9 +1795,8 @@ describe('Members (e2e)', () => {
       const [declined, left] = await Promise.all([
         decline(owner5.access, choi5.profileId),
         request(http)
-          .post('/profiles/me/leave')
-          .set('Authorization', `Bearer ${choi5.access}`)
-          .send({}),
+          .post('/profiles/me/withdraw')
+          .set('Authorization', `Bearer ${choi5.access}`),
       ]);
 
       const succeeded = [declined.status, left.status].filter(

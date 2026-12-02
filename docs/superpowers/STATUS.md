@@ -1,7 +1,7 @@
 # Inventra — Project Status & Handoff
 
 > Living status doc. Read this first when resuming (especially on a different machine).
-> Last updated: 2026-11-30.
+> Last updated: 2026-12-02.
 
 **Inventra** = multi-tenant inventory-management SaaS (Korean concession-store model — companies operate "corners" inside physical stores).
 **Stack:** NestJS 11 · Prisma 7 (driver adapters, client generated to `src/generated/prisma`) · PostgreSQL · Jest + supertest · npm.
@@ -30,8 +30,30 @@
 | Members | **Roles & branches** (membership piece 1 of 3: promote/demote, move between branches, one branch per manager, change history, notifications) | ✅ complete (Tasks 1–8) |
 | Members | **One sign-in, many companies** (membership piece 2 of 3: a profile per company, switching, join/create from inside the app) | ✅ complete (Tasks 1, 1b, 2–7) |
 | Members | **Many branches & leaving** (membership piece 3 of 3: several branches per person, leaving, removal, company closure, account deletion) | ✅ complete (Tasks 1–5) |
+| Requests | **Requests & review** (declining a join request · the business registration certificate with the admin's review and refusal · changing your phone number) | ✅ 2 of 3 (phone number next) |
 
-## Where we are right now — Declining a join request: complete (2026-11-30)
+## Where we are right now — The business registration certificate (사업자등록증): complete (2026-12-02)
+
+Spec `docs/superpowers/specs/2026-11-30-company-certificate-design.md`, plan `docs/superpowers/plans/2026-11-30-company-certificate.md` (3 tasks, native execution). **Second of three** pieces the user picked (decline → certificate → phone number).
+
+- **Task 1** (`3d6a5a7`), **creating with a certificate:** `POST /me/companies` is `multipart/form-data`: the same fields plus a **`certificate`** file (JPEG, PNG, WebP or PDF, at most 10 MB; the bytes are checked with `FileTypeValidator`, and the declared type with a second one, since the stored extension comes from it). It's stored at `companies/<id>/certificate.<ext>` **before** the transaction; a transaction that fails (taken tax ID, already waiting, bad email proof) deletes it and rethrows the original error.
+  - **The tax-ID trap is gone:** `companies.approved_at` + the partial index `UQ_companies_tax_id … WHERE ((approved_at IS NOT NULL) OR (deleted_at IS NULL))`. A company **waiting or ever approved** holds its tax ID; a **refused or withdrawn** request frees it; a closed (once approved) company keeps it.
+  - Approval records `approved_at` with a guarded write on the company row, then the owner's; new errors: 404 `Company not found`, 400 `This company is not waiting for approval`, 409 `This company was just changed; reload`.
+  - Migration `20261130134945_company_certificates`, hand-edited: the backfill (`approved_at = created_at` except companies still waiting) runs before the new index.
+- **Task 2** (`db11df9`), **the admin's review:** `GET /companies/waiting` (`companies.approve`): waiting companies oldest first, with the founder's name and a 5-minute presigned link to the certificate. `PATCH /companies/:id/refuse` (**new permission `companies.refuse`**, the admin's only) → 204, with an optional **반려 사유** (`{ reason? }`, trimmed, at most 500). One transaction: the company soft-deleted under the same guarded write as approval (approve vs refuse: exactly one wins), the founder `REJECTED`, a `DECLINED` history row holding the message. After the commit: `company.refused` (email + push, 반려되었습니다, the message on a second line), then the certificate deleted (a failure only logged).
+- **Task 3**, **the person's side:**
+  - **Withdrawing has its own endpoint:** **`POST /profiles/me/withdraw`** → 204, only ever from a waiting request (to join, or a founder's company request, which closes and frees its tax ID). **`POST /profiles/me/leave` is for members only:** a waiting caller → 400 `To withdraw a waiting request, use POST /profiles/me/withdraw`. Each endpoint passes the one status it's for (`expectedStatus`) to the shared procedure, which checks it under the company lock: a founder approved a moment ago gets 409, never a closed company.
+  - **The leaver's write is guarded on the exact status re-read** (`status: leaver.status`, not "any allowed status"): approving a join request doesn't take the company lock, so it could land between the re-read and the write; that's now 409 for every way out.
+  - A withdrawn request's certificate is deleted after the commit (withdraw, and account deletion), best-effort and logged; an approved company that closes keeps its file.
+  - **Declining a join request takes an optional 반려 사유** too (`DeclineRequestDto`, the same rules): on the `DECLINED` row, in `member.declined`'s second line.
+  - **`GET /me/requests`** (an `@AccountRoute()`): the account's waiting and declined requests, newest first — `{ profileId, company: { id, name }, kind: 'create' | 'join', status: 'WAITING' | 'DECLINED', declinedAt, message }` — so a refusal is readable with no email or device. A refused company still shows its name; the admin gets `[]`.
+- **Breaking changes:** the multipart create; approve's errors; `POST /profiles/me/leave` no longer withdraws (use `POST /profiles/me/withdraw`).
+- **Deploy:** the migration, then **`npm run seed`** (the `companies.refuse` row; without it the admin gets 403 on refuse).
+- **1501 unit tests green (100 suites) + 357 e2e green (18 suites)** — both **measured** 2026-12-02 (`Tests: 357 passed, 357 total`, on a database rebuilt from all 33 migrations).
+
+**Next:** changing your phone number, the third piece. Starts with brainstorming → spec → plan.
+
+## Declining a join request: complete (2026-11-30)
 
 Spec `docs/superpowers/specs/2026-11-30-declining-join-requests-design.md`, plan `docs/superpowers/plans/2026-11-30-declining-join-requests.md` (1 task, native execution). **First of three** pieces the user picked: declining a join request → the business registration certificate (사업자등록증) for the admin's review → changing your phone number.
 
@@ -42,7 +64,7 @@ Spec `docs/superpowers/specs/2026-11-30-declining-join-requests-design.md`, plan
 - **Migration** `20261129152614_declined_join_requests`: `ADD VALUE 'DECLINED'` to `membership_change_reason`, then the slot index dropped and recreated with `status <> ALL (ARRAY['DEACTIVATED'…, 'REJECTED'…])`, written in the schema exactly as Postgres stores it (checked in `pg_indexes`; a second `migrate dev` found no drift).
 - **1426 unit tests green (98 suites) + 334 e2e green (18 suites)** — both **measured** 2026-11-30 (`Tests: 334 passed, 334 total`, on a database rebuilt from all 32 migrations).
 
-**Next:** the business registration certificate (사업자등록증): an owner uploads it when asking to create a company, and the admin reviews it before approving. It will probably also need the admin to be able to **refuse** a company (today there's only approve). Starts with brainstorming → spec → plan.
+**Next (at the time):** the business registration certificate (사업자등록증); built, see the section above.
 
 ## The platform admin's phone: complete (2026-11-29)
 
@@ -304,14 +326,15 @@ The DB, secrets, and generated client are **not** in the repo. After `git pull`:
 3. `docker compose up -d` (postgres + redis + **minio** + **mailpit** — MinIO console at `localhost:${MINIO_CONSOLE_PORT}`, Mailpit inbox at `localhost:${MAILPIT_UI_PORT}`). The app and **every** e2e suite need Redis up (BullMQ connects at boot).
 4. `npx prisma generate` (client generates into `src/generated/prisma`, which is gitignored)
 5. `npx prisma migrate deploy` then `npm run seed` (or `npx prisma migrate reset --force` which also seeds via `prisma/seed.ts`). **An existing database whose admin has no phone yet** (anything seeded before 2026-11-29): `20261129131220_accounts_phone_required` fails on the NULL and changes nothing. If the database is otherwise up to date, run `npm run seed` first, then `migrate deploy`. If it's further behind, `migrate deploy` applies the older migrations and stops at this one, marked failed; then `npx prisma migrate resolve --rolled-back 20261129131220_accounts_phone_required`, `npm run seed` (the admin gets its phone), check `SELECT count(*) FROM accounts WHERE phone IS NULL` is 0, and `migrate deploy` again.
-6. `npm test` (unit — 1426 green across 98 suites) and `npm run test:e2e` (18 suites, incl. uploads, CSV·xlsx import/export, notifications via Mailpit, phone verification, account recovery, push, social login, members, accounts and leaving)
+6. `npm test` (unit — 1501 green across 100 suites) and `npm run test:e2e` (18 suites, incl. uploads, CSV·xlsx import/export, notifications via Mailpit, phone verification, account recovery, push, social login, members, accounts and leaving)
 
-Latest migration: `prisma/migrations/20261129152614_declined_join_requests`. **Keep the `prisma` CLI + `@prisma/client` + `@prisma/adapter-pg` all on the same major (v7); don't bump to the v8 RC.**
+Latest migration: `prisma/migrations/20261130134945_company_certificates`. The seed also adds new permissions (e.g. `companies.refuse`), so run `npm run seed` after every pull that changes `prisma/seed.ts`. **Keep the `prisma` CLI + `@prisma/client` + `@prisma/adapter-pg` all on the same major (v7); don't bump to the v8 RC.**
 
 ⚠️ **A dev database from before the roles & branches track** (e.g. the other laptop's): `20261107182006_branch_managers` drops `company_stores.manager_user_id` **without copying it** (only this machine's database was checked, and it had no manager links). Before `migrate deploy` there, note each corner's manager, then put them back with `POST /profiles/:id/branches { cornerId }` (the old `PUT /users/:id/branch` is gone).
 
 ## Key references in-repo
-- `docs/superpowers/specs/2026-11-30-declining-join-requests-design.md` + `docs/superpowers/plans/2026-11-30-declining-join-requests.md` — declining a join request (latest)
+- `docs/superpowers/specs/2026-11-30-company-certificate-design.md` + `docs/superpowers/plans/2026-11-30-company-certificate.md` — the business registration certificate (latest)
+- `docs/superpowers/specs/2026-11-30-declining-join-requests-design.md` + `docs/superpowers/plans/2026-11-30-declining-join-requests.md` — declining a join request
 - `docs/superpowers/specs/2026-11-26-admin-phone-design.md` + `docs/superpowers/plans/2026-11-26-admin-phone.md` — the platform admin's phone
 - `docs/superpowers/specs/2026-11-19-many-branches-and-leaving-design.md` + `docs/superpowers/plans/2026-11-19-many-branches-and-leaving.md` — many branches & leaving, membership piece 3
 - `docs/superpowers/specs/2026-11-12-one-sign-in-many-companies-design.md` + `docs/superpowers/plans/2026-11-12-one-sign-in-many-companies.md` — one sign-in, many companies, membership piece 2

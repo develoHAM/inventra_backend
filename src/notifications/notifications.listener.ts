@@ -262,7 +262,7 @@ export class NotificationsListener {
       profileIds: [event.memberProfileId],
       excludeProfileId: event.declinedByProfileId,
       eventType: NotificationEvent.MEMBER_DECLINED,
-      message: notificationTemplates.memberDeclined(company.name),
+      message: notificationTemplates.memberDeclined(company.name, event.reason),
       data: { companyId: event.companyId },
     });
   }

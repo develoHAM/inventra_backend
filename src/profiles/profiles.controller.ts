@@ -18,6 +18,7 @@ import { CurrentProfile } from '../auth/decorators/current-profile.decorator';
 import type { AuthProfile } from '../auth/types/auth-profile';
 import { ApproveProfileDto } from './dto/approve-profile.dto';
 import { ChangeRoleDto } from './dto/change-role.dto';
+import { DeclineRequestDto } from './dto/decline-request.dto';
 import { ListProfilesQueryDto } from './dto/list-profiles-query.dto';
 import { HistoryQueryDto } from '../membership-history/dto/history-query.dto';
 
@@ -68,15 +69,16 @@ export class ProfilesController {
     return this.profiles.changeRole(caller, id, dto);
   }
 
-  /** Say no to a waiting join request: they may ask again later. */
+  /** Say no to a waiting join request, with an optional 반려 사유: they may ask again later. */
   @RequirePermissions('profiles.decline')
   @Patch(':id/decline')
   @HttpCode(HttpStatus.NO_CONTENT) // the requester is out: nothing to return
   decline(
     @CurrentProfile() caller: AuthProfile,
     @Param('id', ParseUUIDPipe) id: string,
+    @Body() dto: DeclineRequestDto,
   ): Promise<void> {
-    return this.profiles.decline(caller, id);
+    return this.profiles.decline(caller, id, dto);
   }
 
   /** Take someone out of the company: the leave procedure, run by the remover. */

@@ -14,6 +14,7 @@ import { AccountRoute } from '../auth/decorators/account-route.decorator';
 import { CurrentAccount } from '../auth/decorators/current-account.decorator';
 import type { AuthAccount } from '../auth/types/auth-account';
 import { AccountsService } from './accounts.service';
+import type { AccountRequestView } from './accounts.service';
 import { AccountCompaniesService } from './account-companies.service';
 import type { CompanyProfileView } from './company-profile-view';
 import { JoinCompanyDto } from './dto/join-company.dto';
@@ -37,6 +38,17 @@ export class AccountsController {
     @CurrentAccount() account: AuthAccount,
   ): Promise<CompanyProfileView[]> {
     return this.accounts.listCompanies(account.accountId);
+  }
+
+  /**
+   * The account's waiting and declined requests, newest first, with any
+   * 반려 사유: readable here even with no email or device.
+   */
+  @Get('requests')
+  listRequests(
+    @CurrentAccount() account: AuthAccount,
+  ): Promise<AccountRequestView[]> {
+    return this.accounts.listRequests(account.accountId);
   }
 
   /** Ask to join a company by its invite code → 201, waiting for approval. */

@@ -19,7 +19,7 @@ import type { AuthProfile } from '../auth/types/auth-profile';
 describe('MyProfileController', () => {
   let controller: MyProfileController;
   let myProfile: { updateMyProfile: jest.Mock; setMyContactEmail: jest.Mock };
-  let leaving: { preview: jest.Mock; leave: jest.Mock };
+  let leaving: { preview: jest.Mock; leave: jest.Mock; withdraw: jest.Mock };
 
   const caller: AuthProfile = {
     id: 'profile-1',
@@ -46,6 +46,7 @@ describe('MyProfileController', () => {
       leave: jest
         .fn()
         .mockResolvedValue({ companyClosed: false, newOwner: null }),
+      withdraw: jest.fn().mockResolvedValue(undefined),
     };
     controller = new MyProfileController(
       myProfile as unknown as MyProfileService,
@@ -67,6 +68,7 @@ describe('MyProfileController', () => {
     expect(metadata(ACCOUNT_ROUTE_KEY, 'setMyContactEmail')).toBeUndefined();
     expect(metadata(ACCOUNT_ROUTE_KEY, 'leavePreview')).toBeUndefined();
     expect(metadata(ACCOUNT_ROUTE_KEY, 'leave')).toBeUndefined();
+    expect(metadata(ACCOUNT_ROUTE_KEY, 'withdraw')).toBeUndefined();
   });
 
   it.each([
@@ -74,6 +76,7 @@ describe('MyProfileController', () => {
     'setMyContactEmail',
     'leavePreview',
     'leave',
+    'withdraw',
   ] as const)(
     '%s has no permission decorator, so a WAITING profile may use it (and it is not public)',
     (method) => {
@@ -106,6 +109,12 @@ describe('MyProfileController', () => {
     expect(metadata(METHOD_METADATA, 'leave')).toBe(RequestMethod.POST);
     expect(metadata(PATH_METADATA, 'leave')).toBe('leave');
     expect(metadata(HTTP_CODE_METADATA, 'leave')).toBe(200);
+  });
+
+  it('POST withdraw answers 204: the request is gone, there is nothing to return', () => {
+    expect(metadata(METHOD_METADATA, 'withdraw')).toBe(RequestMethod.POST);
+    expect(metadata(PATH_METADATA, 'withdraw')).toBe('withdraw');
+    expect(metadata(HTTP_CODE_METADATA, 'withdraw')).toBe(204);
   });
 
   it('is registered BEFORE ProfilesController, so /profiles/me never falls into a /profiles/:id route', () => {
@@ -155,5 +164,11 @@ describe('MyProfileController', () => {
       newOwner: null,
     });
     expect(leaving.leave).toHaveBeenCalledWith(caller, dto);
+  });
+
+  it('POST withdraw passes the open profile from the token', async () => {
+    await expect(controller.withdraw(caller)).resolves.toBeUndefined();
+
+    expect(leaving.withdraw).toHaveBeenCalledWith(caller);
   });
 });
