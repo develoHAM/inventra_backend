@@ -7,10 +7,14 @@ import {
 import { PrismaService } from '../prisma/prisma.service';
 import { PasswordService } from './password.service';
 import { TokenService } from './token.service';
-import { PhoneVerificationPurpose } from '../generated/prisma/enums';
+import {
+  EmailVerificationPurpose,
+  PhoneVerificationPurpose,
+} from '../generated/prisma/enums';
 import { LoginDto } from './dto/login.dto';
 import { RefreshDto } from './dto/refresh.dto';
 import { PhoneVerificationService } from '../phone-verification/phone-verification.service';
+import { EmailVerificationService } from '../email-verification/email-verification.service';
 import { DevicesService } from '../devices/devices.service';
 import { LogoutDto } from './dto/logout.dto';
 import { Prisma } from '../generated/prisma/client';
@@ -41,6 +45,7 @@ export class AuthService {
     private readonly devices: DevicesService,
     private readonly signupTickets: SignupTicketService,
     private readonly accounts: AccountsService,
+    private readonly emailVerification: EmailVerificationService,
   ) {}
 
   /**
@@ -129,7 +134,7 @@ export class AuthService {
 
   /**
    * Inside the signup transaction: spend whatever proves the credentials
-   * (a social signup ticket; a password has nothing to spend) and return
+   * (a password's SIGNUP email proof; a social signup ticket) and return
    * the login method to create. No contact email: signup makes no profile.
    */
   private async spendLoginProof(
@@ -138,10 +143,17 @@ export class AuthService {
     passwordHash: string | null,
   ): Promise<NewLoginMethod> {
     if (credentials.type === 'password') {
+      // spent here: if anything after it fails, it rolls back unspent
+      await this.emailVerification.consume(transaction, {
+        token: credentials.emailVerificationToken,
+        email: credentials.email,
+        purpose: EmailVerificationPurpose.SIGNUP,
+      });
       return {
         method: 'local',
         email: credentials.email,
         passwordHash: passwordHash!, // hashed by passwordHashFor for password credentials
+        emailVerified: true, // proven by the code just spent
       };
     }
     const ticket = await this.signupTickets.consume(

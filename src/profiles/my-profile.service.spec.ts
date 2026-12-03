@@ -1,6 +1,9 @@
 import { BadRequestException } from '@nestjs/common';
 import { MyProfileService } from './my-profile.service';
-import { ProfileStatus } from '../generated/prisma/enums';
+import {
+  EmailVerificationPurpose,
+  ProfileStatus,
+} from '../generated/prisma/enums';
 import type { AuthProfile } from '../auth/types/auth-profile';
 
 describe('MyProfileService', () => {
@@ -76,6 +79,7 @@ describe('MyProfileService', () => {
       expect(emailVerification.consume).toHaveBeenCalledWith(transaction, {
         token: 'email-token',
         email: 'lee@acme.com',
+        purpose: EmailVerificationPurpose.CONTACT_EMAIL,
       });
     });
 

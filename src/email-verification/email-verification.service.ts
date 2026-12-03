@@ -1,5 +1,6 @@
 import {
   BadRequestException,
+  ConflictException,
   HttpException,
   HttpStatus,
   Injectable,
@@ -16,7 +17,10 @@ import {
 import { Env } from '../config/env.schema';
 import { PrismaService } from '../prisma/prisma.service';
 import { Prisma } from '../generated/prisma/client';
-import { NotificationChannel } from '../generated/prisma/enums';
+import {
+  EmailVerificationPurpose,
+  NotificationChannel,
+} from '../generated/prisma/enums';
 import { NotificationsService } from '../notifications/notifications.service';
 import { notificationTemplates } from '../notifications/notification-templates';
 import {
@@ -41,13 +45,37 @@ export class EmailVerificationService {
     this.codeSecret = config.get('VERIFICATION_CODE_SECRET', { infer: true });
   }
 
-  /** Email a 6-digit code to `email`. The code is stored only as an HMAC. */
-  async start(email: string): Promise<{ expiresInSeconds: number }> {
+  /**
+   * Email a 6-digit code to `email`, good for `purpose` only. The code is
+   * stored only as an HMAC. A RESET_PASSWORD code goes only to a proven
+   * password login, but every address gets the same answer (see below).
+   */
+  async start(
+    email: string,
+    purpose: EmailVerificationPurpose,
+  ): Promise<{ expiresInSeconds: number }> {
     const now = Date.now();
 
-    // We SEND here, so a stranger's inbox must not be floodable.
+    // A new login email must not be one already. Checked first, even inside
+    // the wait: no code for it could ever be used, and a 409 sends nothing
+    // (sign-up says it anyway).
+    if (
+      purpose === EmailVerificationPurpose.SIGNUP ||
+      purpose === EmailVerificationPurpose.ADD_PASSWORD
+    ) {
+      const existingLogin = await this.prisma.accountLoginMethod.findFirst({
+        where: { method: 'local', email: email },
+        select: { id: true },
+      });
+      if (existingLogin) {
+        throw new ConflictException('Email already registered');
+      }
+    }
+
+    // We SEND here, so a stranger's inbox must not be floodable. The wait is
+    // per purpose: a contact-email code right after the sign-up one is fine.
     const latest = await this.prisma.emailVerification.findFirst({
-      where: { email: email },
+      where: { email: email, purpose: purpose },
       orderBy: { createdAt: 'desc' },
       select: { createdAt: true },
     });
@@ -66,6 +94,7 @@ export class EmailVerificationService {
         HttpStatus.TOO_MANY_REQUESTS,
       );
     }
+    // The daily cap protects the inbox, so it counts every purpose.
     const sentToday = await this.prisma.emailVerification.count({
       where: {
         email: email,
@@ -80,30 +109,22 @@ export class EmailVerificationService {
     }
 
     const code = randomInt(0, 1_000_000).toString().padStart(6, '0');
-    const message = notificationTemplates.emailVerificationCode(code);
 
-    // Queue the email first: if that fails, no row exists, so the user can
-    // retry at once instead of waiting out the cooldown.
-    try {
-      await this.notifications.dispatch({
-        eventType: EMAIL_VERIFICATION_CODE_EVENT,
-        channel: NotificationChannel.EMAIL,
-        recipientAddress: email,
-        subject: message.subject,
-        body: message.body,
-        // the notifications table keeps only this; the code rides in the job
-        redactedBody:
-          notificationTemplates.emailVerificationCode('******').body,
-      });
-    } catch {
-      throw new ServiceUnavailableException(
-        'Could not send the verification email; try again',
-      );
+    // A reset code goes only to a proven password login. Any other address
+    // still gets the same 200 AND a stored row (a code nobody receives), so
+    // the wait and the cap answer the same: a quick second request can't
+    // tell a login from a stranger's address.
+    const sends =
+      purpose !== EmailVerificationPurpose.RESET_PASSWORD ||
+      (await this.isProvenPasswordLogin(email));
+    if (sends) {
+      await this.sendCode(email, purpose, code);
     }
 
     await this.prisma.emailVerification.create({
       data: {
         email: email,
+        purpose: purpose,
         codeHash: this.hashCode(code),
         expiresAt: new Date(now + EMAIL_CODE_TTL_SECONDS * 1000),
       },
@@ -111,14 +132,20 @@ export class EmailVerificationService {
     return { expiresInSeconds: EMAIL_CODE_TTL_SECONDS };
   }
 
-  /** Check the typed code; on success issue a single-use 10-minute token. */
+  /** Check the typed code; on success issue a single-use 10-minute token for that purpose. */
   async confirm(
     email: string,
+    purpose: EmailVerificationPurpose,
     code: string,
   ): Promise<{ emailVerificationToken: string; expiresInSeconds: number }> {
     const now = new Date();
     const verification = await this.prisma.emailVerification.findFirst({
-      where: { email: email, verifiedAt: null, expiresAt: { gt: now } },
+      where: {
+        email: email,
+        purpose: purpose,
+        verifiedAt: null,
+        expiresAt: { gt: now },
+      },
       orderBy: { createdAt: 'desc' },
     });
     if (!verification) {
@@ -171,17 +198,19 @@ export class EmailVerificationService {
 
   /**
    * Spend an email token exactly once, inside the caller's transaction, for
-   * the address it was issued for (normalized the same way as at start).
+   * the address it was issued for (normalized the same way as at start) and
+   * only for its purpose: a contact-email token can't reset a password.
    */
   async consume(
     tx: Prisma.TransactionClient,
-    input: { token: string; email: string },
+    input: { token: string; email: string; purpose: EmailVerificationPurpose },
   ): Promise<void> {
     const now = new Date();
     const consumed = await tx.emailVerification.updateMany({
       where: {
         tokenHash: this.hashToken(input.token),
         email: normalizeEmail(input.email) as string,
+        purpose: input.purpose,
         consumedAt: null,
         tokenExpiresAt: { gt: now },
       },
@@ -190,6 +219,51 @@ export class EmailVerificationService {
     if (consumed.count !== 1) {
       throw new BadRequestException('Invalid or expired email verification');
     }
+  }
+
+  /**
+   * Queue the code's email. If that fails, start throws before any row is
+   * stored, so the person can retry at once instead of waiting out the wait.
+   */
+  private async sendCode(
+    email: string,
+    purpose: EmailVerificationPurpose,
+    code: string,
+  ): Promise<void> {
+    const template =
+      purpose === EmailVerificationPurpose.RESET_PASSWORD
+        ? notificationTemplates.passwordResetCode
+        : notificationTemplates.emailVerificationCode;
+    const message = template(code);
+    try {
+      await this.notifications.dispatch({
+        eventType: EMAIL_VERIFICATION_CODE_EVENT,
+        channel: NotificationChannel.EMAIL,
+        recipientAddress: email,
+        subject: message.subject,
+        body: message.body,
+        // the notifications table keeps only this; the code rides in the job
+        redactedBody: template('******').body,
+      });
+    } catch {
+      throw new ServiceUnavailableException(
+        'Could not send the verification email; try again',
+      );
+    }
+  }
+
+  /** A password login with this email, proven, on a live account: who may get a reset code. */
+  private async isProvenPasswordLogin(email: string): Promise<boolean> {
+    const login = await this.prisma.accountLoginMethod.findFirst({
+      where: {
+        method: 'local',
+        email: email,
+        emailVerified: true,
+        account: { deletedAt: null },
+      },
+      select: { id: true },
+    });
+    return login !== null;
   }
 
   /** The code is a secret with only 10^6 values: a keyed hash, never a plain one. */

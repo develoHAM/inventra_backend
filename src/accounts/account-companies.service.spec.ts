@@ -13,7 +13,10 @@ import {
   JOIN_ATTEMPT_WINDOW_MS,
 } from './accounts.constants';
 import { NotificationEvent } from '../notifications/notification-events';
-import { ProfileStatus } from '../generated/prisma/enums';
+import {
+  EmailVerificationPurpose,
+  ProfileStatus,
+} from '../generated/prisma/enums';
 import type { AuthAccount } from '../auth/types/auth-account';
 import type { StorageService } from '../storage/storage.service';
 
@@ -303,6 +306,7 @@ describe('AccountCompaniesService', () => {
         expect(emailVerification.consume).toHaveBeenCalledWith(transaction, {
           token: 'email-token',
           email: 'sam@acme.com',
+          purpose: EmailVerificationPurpose.CONTACT_EMAIL,
         });
         expect(
           emailVerification.consume.mock.invocationCallOrder[0],
@@ -683,6 +687,7 @@ describe('AccountCompaniesService', () => {
         expect(emailVerification.consume).toHaveBeenCalledWith(transaction, {
           token: 'email-token',
           email: 'kim@newco.com',
+          purpose: EmailVerificationPurpose.CONTACT_EMAIL,
         });
         const spent = emailVerification.consume.mock.invocationCallOrder[0];
         expect(

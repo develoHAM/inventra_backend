@@ -36,6 +36,7 @@ const password = {
   type: 'password',
   email: 'sam@acme.com',
   password: 'password123',
+  emailVerificationToken: 'signup-email-token', // the login email, proven (SIGNUP)
 };
 
 describe('signup credentials', () => {
@@ -147,6 +148,23 @@ describe('signup credentials', () => {
       ]),
     );
   });
+
+  it.each([
+    ['missing', undefined],
+    ['empty', ''],
+  ])(
+    'a password signup without its email proof (%s) is refused: the login email must be proven',
+    async (_label, token) => {
+      const { messages } = await check({
+        ...base,
+        credentials: { ...password, emailVerificationToken: token },
+      });
+
+      expect(messages).toContain(
+        'credentials.emailVerificationToken: emailVerificationToken should not be empty',
+      );
+    },
+  );
 
   it.each([
     ['missing', undefined],

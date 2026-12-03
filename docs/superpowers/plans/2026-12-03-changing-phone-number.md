@@ -49,7 +49,16 @@
 
 ---
 
-### Task 1: The migration; email codes with a purpose; a password sign-up proves its email
+### Task 1: The migration; email codes with a purpose; a password sign-up proves its email — ✅ done (unit 1524, e2e 362, measured 2026-12-04)
+
+**As built:**
+- **"Already a login" is checked first** in `start`, before the 60-second wait and the daily cap (a ruling: the plan's order put the wait first). A code for that address could never be used and a 409 sends nothing, so "wait 42 s" would mislead. Found by e2e test 27; pinned by a unit test.
+- **The migration** is `20261203162255_phone_changes`; `purpose` was hand-edited to `ADD COLUMN … NOT NULL DEFAULT 'CONTACT_EMAIL'`, then `DROP DEFAULT`. A second `migrate dev` had nothing to apply.
+- **E2e consequences of proven sign-up emails:**
+  - `leaving.e2e`'s re-sign-up of a deleted account's email within 60 s answers 429 (correct), so that test moves Han's earlier codes back two minutes;
+  - `account-recovery.e2e` finds the "password changed" email by subject, since the inbox now also holds the sign-up code;
+  - sign-ups that must fail on the phone or a taken email send `emailVerificationToken: 'never-spent'`.
+- **One run saw an unexplained 401** in `profiles.e2e:293`: a request right after one that passed with the same token, the staff profile ACTIVE throughout. Concurrent profile lookups were ruled out (200 rounds, 0 nulls), and the next two runs passed. Watch for it.
 
 **Files:**
 - Modify:

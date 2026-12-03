@@ -1,3 +1,4 @@
+import { EmailVerificationPurpose } from '../../generated/prisma/enums';
 import {
   BadRequestException,
   ConflictException,
@@ -272,6 +273,7 @@ describe('LoginMethodsService', () => {
       expect(emailVerification.consume).toHaveBeenCalledWith(tx, {
         token: 'raw-email-token',
         email: 'owner@example.com',
+        purpose: EmailVerificationPurpose.ADD_PASSWORD,
       });
       expect(tx.accountLoginMethod.createManyAndReturn).toHaveBeenCalledWith({
         data: [

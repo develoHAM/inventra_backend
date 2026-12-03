@@ -8,6 +8,7 @@ import { StartEmailVerificationDto } from './dto/start-email-verification.dto';
 import { ConfirmEmailVerificationDto } from './dto/confirm-email-verification.dto';
 import { normalizeEmail } from '../common/email';
 import { notificationTemplates } from '../notifications/notification-templates';
+import { EmailVerificationPurpose } from '../generated/prisma/enums';
 
 describe('EmailVerificationController', () => {
   let controller: EmailVerificationController;
@@ -35,13 +36,24 @@ describe('EmailVerificationController', () => {
     },
   );
 
-  it('passes the address and code through', async () => {
-    await controller.start({ email: 'new@example.com' });
-    await controller.confirm({ email: 'new@example.com', code: '482913' });
+  it('passes the address, the purpose and the code through', async () => {
+    await controller.start({
+      email: 'new@example.com',
+      purpose: EmailVerificationPurpose.SIGNUP,
+    });
+    await controller.confirm({
+      email: 'new@example.com',
+      purpose: EmailVerificationPurpose.SIGNUP,
+      code: '482913',
+    });
 
-    expect(emailVerification.start).toHaveBeenCalledWith('new@example.com');
+    expect(emailVerification.start).toHaveBeenCalledWith(
+      'new@example.com',
+      EmailVerificationPurpose.SIGNUP,
+    );
     expect(emailVerification.confirm).toHaveBeenCalledWith(
       'new@example.com',
+      EmailVerificationPurpose.SIGNUP,
       '482913',
     );
   });
@@ -66,6 +78,7 @@ describe('email verification DTOs', () => {
   it('normalizes the address (trim + lowercase) before validating', async () => {
     const { instance, fields } = await failedFields(StartEmailVerificationDto, {
       email: '  New@Example.COM ',
+      purpose: 'CONTACT_EMAIL',
     });
 
     expect(fields).toEqual([]);
@@ -79,9 +92,44 @@ describe('email verification DTOs', () => {
   ])('rejects an address that is %s', async (_label, email) => {
     const { fields } = await failedFields(StartEmailVerificationDto, {
       email: email,
+      purpose: 'CONTACT_EMAIL',
     });
 
     expect(fields).toEqual(['email']);
+  });
+
+  it.each(['SIGNUP', 'ADD_PASSWORD', 'CONTACT_EMAIL', 'RESET_PASSWORD'])(
+    'accepts the purpose %s',
+    async (purpose) => {
+      const { fields } = await failedFields(StartEmailVerificationDto, {
+        email: 'new@example.com',
+        purpose: purpose,
+      });
+
+      expect(fields).toEqual([]);
+    },
+  );
+
+  it.each([
+    ['missing', undefined],
+    ['unknown', 'LOGIN'],
+    ['a phone purpose', 'DELETE_ACCOUNT'],
+  ])('rejects a purpose that is %s', async (_label, purpose) => {
+    const { fields } = await failedFields(StartEmailVerificationDto, {
+      email: 'new@example.com',
+      purpose: purpose,
+    });
+
+    expect(fields).toEqual(['purpose']);
+  });
+
+  it('confirm needs the purpose too', async () => {
+    const { fields } = await failedFields(ConfirmEmailVerificationDto, {
+      email: 'new@example.com',
+      code: '482913',
+    });
+
+    expect(fields).toEqual(['purpose']);
   });
 
   it.each([
@@ -91,6 +139,7 @@ describe('email verification DTOs', () => {
   ])('confirm rejects a code that is %s', async (_label, code) => {
     const { fields } = await failedFields(ConfirmEmailVerificationDto, {
       email: 'new@example.com',
+      purpose: 'CONTACT_EMAIL',
       code: code,
     });
 
@@ -110,5 +159,16 @@ describe('email verification DTOs', () => {
     expect(real.body).toContain('482913');
     expect(placeholder.body).not.toContain('482913');
     expect(placeholder.body).toContain('******');
+  });
+
+  it('the reset code has its own wording, and a placeholder version for the stored row', () => {
+    const real = notificationTemplates.passwordResetCode('482913');
+    const placeholder = notificationTemplates.passwordResetCode('******');
+
+    expect(real).toEqual({
+      subject: '[Inventra] 비밀번호 재설정 인증번호',
+      body: '비밀번호 재설정 인증번호 [482913]를 입력해 주세요. 10분 안에 입력해야 합니다. 본인이 요청하지 않았다면 이 메일을 무시해 주세요.',
+    });
+    expect(placeholder.body).not.toContain('482913');
   });
 });

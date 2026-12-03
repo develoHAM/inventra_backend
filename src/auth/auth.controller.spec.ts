@@ -73,6 +73,7 @@ describe('AuthController', () => {
         type: 'password' as const,
         email: 'sam@acme.com',
         password: 'password123',
+        emailVerificationToken: 'signup-email-token',
       },
     };
     await controller.signup(dto);

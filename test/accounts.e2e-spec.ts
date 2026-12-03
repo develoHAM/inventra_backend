@@ -45,15 +45,21 @@ describe('Join or create a company from a sign-in (e2e)', () => {
     `Bearer ${token}`,
   ];
 
-  /** POST /auth/signup with a password: a session with no company open. */
+  /** POST /auth/signup with a password (its email proven): a session with no company open. */
   const signUp = async (email: string) => {
     const { phone, token } = await verifiedPhone(app, nextPhone);
+    const emailVerificationToken = await emailProof(app, email, 'SIGNUP');
     const res = await request(http)
       .post('/auth/signup')
       .send({
         phone: phone,
         phoneVerificationToken: token,
-        credentials: { type: 'password', email: email, password: password },
+        credentials: {
+          type: 'password',
+          email: email,
+          password: password,
+          emailVerificationToken: emailVerificationToken,
+        },
       })
       .expect(201);
     return {
@@ -369,7 +375,12 @@ describe('Join or create a company from a sign-in (e2e)', () => {
     beforeAll(async () => {
       // a proven contact email, so the refusal's email has somewhere to go
       reviewee = await signUp(`reviewee@${domain}`);
-      const proof = await emailProof(app, `reviewee@${domain}`);
+      // the same address the reviewee signed up with: another purpose, no wait
+      const proof = await emailProof(
+        app,
+        `reviewee@${domain}`,
+        'CONTACT_EMAIL',
+      );
       const created = await request(http)
         .post('/me/companies')
         .set(...auth(reviewee.accessToken))
@@ -779,7 +790,7 @@ describe('Join or create a company from a sign-in (e2e)', () => {
     const emailProofFor = async (address: string): Promise<string> => {
       await request(http)
         .post('/auth/email/start')
-        .send({ email: address })
+        .send({ email: address, purpose: 'CONTACT_EMAIL' })
         .expect(200);
       const messageId = await waitFor(
         async () => (await inbox(address))[0]?.ID ?? null,
@@ -793,7 +804,7 @@ describe('Join or create a company from a sign-in (e2e)', () => {
       }
       const confirmed = await request(http)
         .post('/auth/email/confirm')
-        .send({ email: address, code: code })
+        .send({ email: address, purpose: 'CONTACT_EMAIL', code: code })
         .expect(200);
       return confirmed.body.emailVerificationToken as string;
     };
@@ -1127,7 +1138,7 @@ describe('Join or create a company from a sign-in (e2e)', () => {
     });
 
     it('32. join with a proven email → that profile has it, and the approval email arrives there', async () => {
-      kangProof = await emailProof(app, kangContact);
+      kangProof = await emailProof(app, kangContact, 'CONTACT_EMAIL');
 
       const joined = await joinWith(kang, {
         joinCode: ownerC.joinCode,
@@ -1201,7 +1212,7 @@ describe('Join or create a company from a sign-in (e2e)', () => {
 
     it("35. create with a proven email → the company-approved email arrives at the owner's address", async () => {
       const yoon = await signUp(`yoon@${domain}`);
-      const proof = await emailProof(app, yoonContact);
+      const proof = await emailProof(app, yoonContact, 'CONTACT_EMAIL');
 
       const created = await request(http)
         .post('/me/companies')

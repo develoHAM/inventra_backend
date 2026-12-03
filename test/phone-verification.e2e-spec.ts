@@ -5,6 +5,7 @@ import { AppModule } from '../src/app.module';
 import { PrismaService } from '../src/prisma/prisma.service';
 import { FakePhoneVerifier } from '../src/phone-verification/verifiers/fake.verifier';
 import { testPhones, verifiedPhoneToken } from './helpers/phone';
+import { emailProof } from './helpers/email';
 
 /**
  * The OCTOMO reverse-SMS flow end to end: start → the user texts the code
@@ -33,8 +34,14 @@ describe('Phone verification (e2e)', () => {
     request(http)
       .post('/auth/phone/confirm')
       .send({ verificationId: verificationId });
-  // callers pass `email` at the top level for brevity; it goes into credentials
-  const signUpWith = ({ email, ...body }: Record<string, unknown>) =>
+  // callers pass `email` (and, for a signup that must succeed, a real
+  // SIGNUP email proof) at the top level for brevity; they go into credentials.
+  // The default token is never spent: those signups fail on the phone first.
+  const signUpWith = ({
+    email,
+    emailVerificationToken = 'never-spent',
+    ...body
+  }: Record<string, unknown>) =>
     request(http)
       .post('/auth/signup')
       .send({
@@ -42,6 +49,7 @@ describe('Phone verification (e2e)', () => {
           type: 'password',
           email: email,
           password: 'password123',
+          emailVerificationToken: emailVerificationToken,
         },
         ...body,
       });
@@ -110,8 +118,14 @@ describe('Phone verification (e2e)', () => {
   });
 
   it('signup spends the token and stores the phone as digits only', async () => {
+    const emailVerificationToken = await emailProof(
+      app,
+      'owner@pv.test',
+      'SIGNUP',
+    );
     await signUpWith({
       email: 'owner@pv.test',
+      emailVerificationToken: emailVerificationToken,
       phone: ownerPhoneDashed,
       phoneVerificationToken: ownerToken,
     }).expect(201);
@@ -169,8 +183,14 @@ describe('Phone verification (e2e)', () => {
     const phone = nextPhone();
     const token = await verifiedPhoneToken(app, phone);
 
+    const emailVerificationToken = await emailProof(
+      app,
+      'member@pv.test',
+      'SIGNUP',
+    );
     const response = await signUpWith({
       email: 'member@pv.test',
+      emailVerificationToken: emailVerificationToken,
       phone: phone,
       phoneVerificationToken: token,
     }).expect(201);

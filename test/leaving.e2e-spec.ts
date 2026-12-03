@@ -1151,6 +1151,13 @@ describe('Leaving (e2e)', () => {
     });
 
     it('the same phone and email sign up again, and the same Kakao identity links again', async () => {
+      // Han's first sign-up got a SIGNUP code for this address seconds ago, and
+      // the 60-second wait (per address and purpose) would answer 429: move
+      // those codes back, as if Han came back a few minutes later.
+      await prisma.emailVerification.updateMany({
+        where: { email: hanEmail },
+        data: { createdAt: new Date(Date.now() - 2 * 60 * 1000) },
+      });
       const again = await signUp(app, () => hanPhone, {
         email: hanEmail,
         password: 'password123',

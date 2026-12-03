@@ -19,7 +19,7 @@ const LowercaseTag = () =>
     typeof value === 'string' ? value.toLowerCase() : value,
   );
 
-/** Sign up with an email + password (a `local` login). */
+/** Sign up with an email + password (a `local` login), the email proven by its code. */
 export class PasswordCredentialsDto {
   // the tag needs a decorator too, or forbidNonWhitelisted rejects it
   @LowercaseTag()
@@ -35,6 +35,11 @@ export class PasswordCredentialsDto {
   @MinLength(8)
   @MaxLength(128)
   password!: string;
+
+  // from POST /auth/email/confirm (purpose SIGNUP): the login email is proven
+  @IsString()
+  @IsNotEmpty()
+  emailVerificationToken!: string;
 }
 
 /** POST /auth/signup: a social identity, vouched for by POST /auth/social/login (SIGNUP_REQUIRED). */

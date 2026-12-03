@@ -11,7 +11,10 @@ import { EventEmitter2 } from '@nestjs/event-emitter';
 import { randomUUID } from 'node:crypto';
 import { PrismaService } from '../prisma/prisma.service';
 import { Prisma } from '../generated/prisma/client';
-import { ProfileStatus } from '../generated/prisma/enums';
+import {
+  EmailVerificationPurpose,
+  ProfileStatus,
+} from '../generated/prisma/enums';
 import { EmailVerificationService } from '../email-verification/email-verification.service';
 import { generateUniqueJoinCode } from '../companies/join-code';
 import { NotificationEvent } from '../notifications/notification-events';
@@ -314,6 +317,7 @@ export class AccountCompaniesService {
     await this.emailVerification.consume(transaction, {
       token: dto.emailVerificationToken,
       email: dto.contactEmail,
+      purpose: EmailVerificationPurpose.CONTACT_EMAIL,
     });
     return dto.contactEmail;
   }

@@ -17,6 +17,7 @@ import { ProviderDisconnectService } from '../provider-disconnect.service';
 import type { SocialSignInDto } from '../dto/social-sign-in.dto';
 import type { LinkPasswordDto } from './dto/link-password.dto';
 import type { SocialIdentity } from '../verifiers/social-identity-verifier';
+import { EmailVerificationPurpose } from '../../generated/prisma/enums';
 
 /** One way to sign in, as the settings screen shows it. */
 export interface LoginMethodSummary {
@@ -182,6 +183,7 @@ export class LoginMethodsService {
       await this.emailVerification.consume(transaction, {
         token: dto.emailVerificationToken,
         email: dto.email,
+        purpose: EmailVerificationPurpose.ADD_PASSWORD,
       });
       const [linked] = await transaction.accountLoginMethod.createManyAndReturn(
         {

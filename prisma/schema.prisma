@@ -49,9 +49,10 @@ enum NotificationStatus {
 
 enum PhoneVerificationPurpose {
   SIGNUP
-  FIND_ID
-  RESET_PASSWORD
+  FIND_ID // no longer accepted (find-email needs no proof); kept: removing an enum value rebuilds the type
+  RESET_PASSWORD // no longer accepted (resets prove the email); kept, as above
   DELETE_ACCOUNT
+  CHANGE_PHONE
 
   @@map("phone_verification_purpose")
 }
@@ -794,18 +795,40 @@ model SocialNonce {
   @@map("social_nonces")
 }
 
+/// What an email code proves the address for: a token is spent only for its own purpose.
+enum EmailVerificationPurpose {
+  SIGNUP // a password sign-up's login email
+  ADD_PASSWORD // the email of a password added to a social account
+  CONTACT_EMAIL // a company contact email (create, join, PUT /profiles/me/contact-email)
+  RESET_PASSWORD // the login email of a password reset
+
+  @@map("email_verification_purpose")
+}
+
 model EmailVerification {
-  id             String    @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
-  email          String    @db.VarChar(255)
-  codeHash       String    @map("code_hash") @db.VarChar(64)
-  expiresAt      DateTime  @map("expires_at") @db.Timestamptz(6)
-  attempts       Int       @default(0)
-  verifiedAt     DateTime? @map("verified_at") @db.Timestamptz(6)
-  tokenHash      String?   @unique(map: "UQ_email_verifications_token_hash") @map("token_hash") @db.VarChar(64)
-  tokenExpiresAt DateTime? @map("token_expires_at") @db.Timestamptz(6)
-  consumedAt     DateTime? @map("consumed_at") @db.Timestamptz(6)
-  createdAt      DateTime  @default(now()) @map("created_at") @db.Timestamptz(6)
+  id             String                   @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  email          String                   @db.VarChar(255)
+  purpose        EmailVerificationPurpose // the 60-second wait is per address AND purpose
+  codeHash       String                   @map("code_hash") @db.VarChar(64)
+  expiresAt      DateTime                 @map("expires_at") @db.Timestamptz(6)
+  attempts       Int                      @default(0)
+  verifiedAt     DateTime?                @map("verified_at") @db.Timestamptz(6)
+  tokenHash      String?                  @unique(map: "UQ_email_verifications_token_hash") @map("token_hash") @db.VarChar(64)
+  tokenExpiresAt DateTime?                @map("token_expires_at") @db.Timestamptz(6)
+  consumedAt     DateTime?                @map("consumed_at") @db.Timestamptz(6)
+  createdAt      DateTime                 @default(now()) @map("created_at") @db.Timestamptz(6)
 
   @@index([email, createdAt], map: "IDX_email_verifications_email_created")
   @@map("email_verifications")
+}
+
+/// One find-email request (POST /auth/find-email), whether or not an account
+/// has the number. Exists only to count: 5 per number per rolling 24 hours.
+model EmailLookup {
+  id        String   @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  phone     String   @db.VarChar(20)
+  createdAt DateTime @default(now()) @map("created_at") @db.Timestamptz(6)
+
+  @@index([phone, createdAt], map: "IDX_email_lookups_phone_created")
+  @@map("email_lookups")
 }

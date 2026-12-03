@@ -4,6 +4,7 @@ import { EmailVerificationService } from '../email-verification/email-verificati
 import type { AuthProfile } from '../auth/types/auth-profile';
 import { UpdateProfileDto } from './dto/update-profile.dto';
 import { SetContactEmailDto } from './dto/set-contact-email.dto';
+import { EmailVerificationPurpose } from '../generated/prisma/enums';
 
 /** What /profiles/me answers: who you are in this company. */
 export interface ProfileSummary {
@@ -50,6 +51,7 @@ export class MyProfileService {
       await this.emailVerification.consume(transaction, {
         token: dto.emailVerificationToken,
         email: dto.email,
+        purpose: EmailVerificationPurpose.CONTACT_EMAIL,
       });
       return transaction.profile.update({
         where: { id: caller.id },

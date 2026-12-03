@@ -20,6 +20,11 @@ export const notificationTemplates = {
     subject: '[Inventra] 이메일 인증번호',
     body: `인증번호 [${code}]를 입력해 주세요. 10분 안에 입력해야 합니다. 본인이 요청하지 않았다면 이 메일을 무시해 주세요.`,
   }),
+  // the RESET_PASSWORD email code: its own wording, so nobody mistakes it for sign-up's
+  passwordResetCode: (code: string): RenderedMessage => ({
+    subject: '[Inventra] 비밀번호 재설정 인증번호',
+    body: `비밀번호 재설정 인증번호 [${code}]를 입력해 주세요. 10분 안에 입력해야 합니다. 본인이 요청하지 않았다면 이 메일을 무시해 주세요.`,
+  }),
   companyApproved: (companyName: string): RenderedMessage => ({
     subject: `[Inventra] 회사 가입이 승인되었습니다`,
     body: `${companyName} 회사의 가입이 승인되었습니다. 이제 Inventra에 로그인할 수 있습니다.`,

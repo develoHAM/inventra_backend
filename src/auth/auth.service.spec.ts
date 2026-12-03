@@ -6,7 +6,10 @@ import {
 } from '@nestjs/common';
 import type { AuthProfile } from './types/auth-profile';
 import { AuthService } from './auth.service';
+import type { EmailVerificationService } from '../email-verification/email-verification.service';
+import type { SignupDto } from './dto/signup.dto';
 import {
+  EmailVerificationPurpose,
   PhoneVerificationPurpose,
   ProfileStatus,
 } from '../generated/prisma/enums';
@@ -28,6 +31,7 @@ describe('AuthService', () => {
     verifyRefresh: jest.Mock;
   };
   let phoneVerification: { consume: jest.Mock };
+  let emailVerification: { consume: jest.Mock };
   let devices: { unregister: jest.Mock };
   let signupTickets: { consume: jest.Mock };
   let accounts: {
@@ -138,6 +142,7 @@ describe('AuthService', () => {
     };
 
     phoneVerification = { consume: jest.fn().mockResolvedValue(undefined) };
+    emailVerification = { consume: jest.fn().mockResolvedValue(undefined) };
     devices = { unregister: jest.fn().mockResolvedValue(undefined) };
     signupTickets = { consume: jest.fn().mockResolvedValue(kakaoTicket) };
     accounts = {
@@ -147,7 +152,7 @@ describe('AuthService', () => {
       listCompanies: jest.fn().mockResolvedValue(companies),
     };
     // constructor order: (prisma, passwordService, tokenService,
-    // phoneVerification, devices, signupTickets, accounts)
+    // phoneVerification, devices, signupTickets, accounts, emailVerification)
     service = new AuthService(
       prisma,
       passwordService,
@@ -156,17 +161,19 @@ describe('AuthService', () => {
       devices as any,
       signupTickets as any,
       accounts as any,
+      emailVerification as unknown as EmailVerificationService,
     );
   });
 
   describe('signup (the sign-in only: an account and its first login method)', () => {
-    const passwordSignup = {
+    const passwordSignup: SignupDto = {
       phone: '01055556666',
       phoneVerificationToken: 'signup-phone-token',
       credentials: {
         type: 'password',
         email: 'sam@acme.com',
         password: 'password123',
+        emailVerificationToken: 'signup-email-token',
       },
     };
     const socialSignup = {
@@ -213,6 +220,7 @@ describe('AuthService', () => {
             method: 'local',
             email: 'sam@acme.com',
             passwordHash: 'hashed-pw',
+            emailVerified: true, // proven by the SIGNUP email code
             accountId: 'account-1',
           },
         ],
@@ -233,6 +241,31 @@ describe('AuthService', () => {
       expect(
         phoneVerification.consume.mock.invocationCallOrder[0],
       ).toBeLessThan(accounts.createAccount.mock.invocationCallOrder[0]);
+    });
+
+    it('spends the SIGNUP email proof of the login email inside the transaction, before the account is created', async () => {
+      await service.signup(passwordSignup);
+
+      expect(emailVerification.consume).toHaveBeenCalledWith(tx, {
+        token: 'signup-email-token',
+        email: 'sam@acme.com',
+        purpose: EmailVerificationPurpose.SIGNUP,
+      });
+      expect(
+        emailVerification.consume.mock.invocationCallOrder[0],
+      ).toBeLessThan(accounts.createAccount.mock.invocationCallOrder[0]);
+    });
+
+    it('a bad email proof → its 400 passes through: no account, no session', async () => {
+      emailVerification.consume.mockRejectedValue(
+        new BadRequestException('Invalid or expired email verification'),
+      );
+
+      await expect(service.signup(passwordSignup)).rejects.toThrow(
+        new BadRequestException('Invalid or expired email verification'),
+      );
+      expect(accounts.createAccount).not.toHaveBeenCalled();
+      expect(tokenService.signAccess).not.toHaveBeenCalled(); // no session
     });
 
     it('starts the session only AFTER the transaction commits (the account must be visible to it)', async () => {
@@ -280,11 +313,12 @@ describe('AuthService', () => {
         });
       });
 
-      it('no password: no email-taken check, no hashing', async () => {
+      it('no password: no email-taken check, no hashing, no email proof', async () => {
         await service.signup(socialSignup as any);
 
         expect(prisma.accountLoginMethod.findFirst).not.toHaveBeenCalled();
         expect(passwordService.hash).not.toHaveBeenCalled();
+        expect(emailVerification.consume).not.toHaveBeenCalled();
       });
 
       it('an invalid ticket → its error passes through: no account, no session', async () => {

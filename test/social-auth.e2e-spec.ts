@@ -127,15 +127,18 @@ describe('Social login (e2e)', () => {
   };
 
   /** POST /auth/email/start → the code from Mailpit → POST /auth/email/confirm. */
-  const emailProofFor = async (typed: string): Promise<string> => {
+  const emailProofFor = async (
+    typed: string,
+    purpose: 'ADD_PASSWORD' | 'CONTACT_EMAIL',
+  ): Promise<string> => {
     await request(http)
       .post('/auth/email/start')
-      .send({ email: typed })
+      .send({ email: typed, purpose: purpose })
       .expect(200);
     const code = await emailedCode(typed.trim().toLowerCase());
     const confirmed = await request(http)
       .post('/auth/email/confirm')
-      .send({ email: typed, code: code })
+      .send({ email: typed, purpose: purpose, code: code })
       .expect(200);
     return confirmed.body.emailVerificationToken;
   };
@@ -348,7 +351,7 @@ describe('Social login (e2e)', () => {
     it('the code goes out as a REDACTED email: the notifications table never holds it', async () => {
       await request(http)
         .post('/auth/email/start')
-        .send({ email: 'member@social.test' })
+        .send({ email: 'member@social.test', purpose: 'CONTACT_EMAIL' })
         .expect(200);
       const code = await emailedCode('member@social.test');
 
@@ -368,7 +371,11 @@ describe('Social login (e2e)', () => {
       const code = await emailedCode('member@social.test');
       const confirmed = await request(http)
         .post('/auth/email/confirm')
-        .send({ email: 'Member@Social.test', code: code })
+        .send({
+          email: 'Member@Social.test',
+          purpose: 'CONTACT_EMAIL',
+          code: code,
+        })
         .expect(200);
 
       await authed(memberSession.accessToken)
@@ -552,7 +559,7 @@ describe('Social login (e2e)', () => {
     });
 
     it('adds a password (email proven by code); then password login works in ANY letter case', async () => {
-      const proof = await emailProofFor('owner-pw@social.test');
+      const proof = await emailProofFor('owner-pw@social.test', 'ADD_PASSWORD');
 
       const response = await authed(ownerAccess)
         .post('/accounts/me/login-methods/local')
@@ -589,6 +596,8 @@ describe('Social login (e2e)', () => {
             type: 'password',
             email: 'Owner-Pw@SOCIAL.test',
             password: 'password123',
+            // never spent: the taken email is refused before any proof is
+            emailVerificationToken: 'never-spent',
           },
         })
         .expect(409);

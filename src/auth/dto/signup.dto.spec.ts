@@ -39,6 +39,7 @@ describe('SignupDto', () => {
     type: 'password',
     email: 'sam@acme.com',
     password: 'password123',
+    emailVerificationToken: 'signup-email-token',
   };
   const social = { type: 'social', signupToken: 'signup-token' };
 

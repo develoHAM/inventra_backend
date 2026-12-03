@@ -25,19 +25,31 @@ const auth = (token: string): [string, string] => [
   `Bearer ${token}`,
 ];
 
-/** POST /auth/signup with a password and a fresh verified phone. */
+/**
+ * POST /auth/signup with a password, a fresh verified phone and the login
+ * email proven by its code (purpose SIGNUP). Needs Mailpit.
+ */
 export async function signUp(
   app: INestApplication,
   nextPhone: () => string,
   credentials: { email: string; password: string },
 ): Promise<Session> {
   const { phone, token } = await verifiedPhone(app, nextPhone);
+  const emailVerificationToken = await emailProof(
+    app,
+    credentials.email,
+    'SIGNUP',
+  );
   const response = await request(httpOf(app))
     .post('/auth/signup')
     .send({
       phone: phone,
       phoneVerificationToken: token,
-      credentials: { type: 'password', ...credentials },
+      credentials: {
+        type: 'password',
+        ...credentials,
+        emailVerificationToken: emailVerificationToken,
+      },
     })
     .expect(201);
   const body = response.body as SessionBody;
@@ -125,7 +137,7 @@ export async function setContactEmail(
   session: Session,
   address: string,
 ): Promise<void> {
-  const proof = await emailProof(app, address);
+  const proof = await emailProof(app, address, 'CONTACT_EMAIL');
   await request(httpOf(app))
     .put('/profiles/me/contact-email')
     .set(...auth(session.accessToken))
@@ -142,7 +154,10 @@ export interface SuiteNaming {
   password?: string; // default 'password123'
 }
 
-/** { contactEmail: true } proves the login address and sets it, BEFORE approval. */
+/**
+ * { contactEmail: true } proves the login address again, as a contact email
+ * (purpose CONTACT_EMAIL), and sets it, BEFORE approval.
+ */
 export interface PersonOptions {
   contactEmail?: boolean;
 }

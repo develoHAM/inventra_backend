@@ -12,6 +12,7 @@ import { AccountRecoveryService } from './account-recovery.service';
 import { DevicesModule } from '../devices/devices.module';
 import { SignupTicketsModule } from '../social-auth/signup-tickets/signup-tickets.module';
 import { AccountsModule } from '../accounts/accounts.module';
+import { EmailVerificationModule } from '../email-verification/email-verification.module';
 
 @Module({
   imports: [
@@ -20,6 +21,7 @@ import { AccountsModule } from '../accounts/accounts.module';
     DevicesModule,
     SignupTicketsModule, // social signup spends the ticket
     AccountsModule, // the sign-in and which profile to open
+    EmailVerificationModule, // a password signup spends its SIGNUP email proof
   ],
   controllers: [AuthController, AccountRecoveryController],
   providers: [

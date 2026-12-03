@@ -13,13 +13,13 @@ export class EmailVerificationController {
   @Post('start')
   @HttpCode(HttpStatus.OK)
   start(@Body() dto: StartEmailVerificationDto) {
-    return this.emailVerification.start(dto.email);
+    return this.emailVerification.start(dto.email, dto.purpose);
   }
 
   @Public()
   @Post('confirm')
   @HttpCode(HttpStatus.OK)
   confirm(@Body() dto: ConfirmEmailVerificationDto) {
-    return this.emailVerification.confirm(dto.email, dto.code);
+    return this.emailVerification.confirm(dto.email, dto.purpose, dto.code);
   }
 }

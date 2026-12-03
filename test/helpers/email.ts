@@ -44,22 +44,28 @@ export async function clearInbox(address: string): Promise<void> {
   );
 }
 
+/** What an email code proves the address for: each token is spent only for its own. */
+export type EmailProofPurpose =
+  'SIGNUP' | 'ADD_PASSWORD' | 'CONTACT_EMAIL' | 'RESET_PASSWORD';
+
 /**
  * The real proof of an address: POST /auth/email/start → the 6-digit code
  * from the email Mailpit received → POST /auth/email/confirm. Returns the
- * single-use emailVerificationToken. Waits for a NEW message, so older
- * mail in the inbox can't be mistaken for the code.
+ * single-use emailVerificationToken, good only for `purpose`. Waits for a
+ * NEW message, so older mail in the inbox (another purpose's code, say)
+ * can't be mistaken for this one.
  */
 export async function emailProof(
   app: INestApplication,
   address: string,
+  purpose: EmailProofPurpose,
 ): Promise<string> {
   const http = app.getHttpServer() as HttpServer;
   const seen = new Set((await inbox(address)).map((message) => message.ID));
 
   await request(http)
     .post('/auth/email/start')
-    .send({ email: address })
+    .send({ email: address, purpose: purpose })
     .expect(200);
   const messageId = await waitFor(async () => {
     const fresh = (await inbox(address)).find(
@@ -77,7 +83,7 @@ export async function emailProof(
 
   const confirmed = await request(http)
     .post('/auth/email/confirm')
-    .send({ email: address, code: code })
+    .send({ email: address, purpose: purpose, code: code })
     .expect(200);
   return (confirmed.body as { emailVerificationToken: string })
     .emailVerificationToken;

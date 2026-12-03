@@ -5,6 +5,7 @@ import { AppModule } from '../src/app.module';
 import { PrismaService } from '../src/prisma/prisma.service';
 import { testPhones, verifiedPhone, verifiedPhoneToken } from './helpers/phone';
 import { createCompany, signUp } from './helpers/accounts';
+import { emailProof } from './helpers/email';
 import type { Session } from './helpers/accounts';
 
 describe('Auth & Authorization (e2e)', () => {
@@ -346,7 +347,15 @@ describe('Auth & Authorization (e2e)', () => {
           phone: newcomerPhone,
           phoneVerificationToken: token,
           // any case: stored as 'password'
-          credentials: { type: 'Password', ...newcomer },
+          credentials: {
+            type: 'Password',
+            ...newcomer,
+            emailVerificationToken: await emailProof(
+              app,
+              newcomer.email,
+              'SIGNUP',
+            ),
+          },
         })
         .expect(201);
 
@@ -414,6 +423,8 @@ describe('Auth & Authorization (e2e)', () => {
             type: 'password',
             email: 'someone-else@e2e.test',
             password: 'password123',
+            // never spent: the taken phone is refused before any proof is
+            emailVerificationToken: 'never-spent',
           },
         })
         .expect(409);
@@ -440,6 +451,87 @@ describe('Auth & Authorization (e2e)', () => {
       expect(res.body.message).toContain(
         'credentials.property contactEmail should not exist',
       );
+    });
+  });
+
+  describe('a password signup proves its email; email codes carry a purpose', () => {
+    const proven = 'proven@e2e.test';
+    // read when a test runs: `http` is only set in the suite's beforeAll
+    const server = () => http as Parameters<typeof request>[0];
+    type MessageBody = { message: string; retryAfterSeconds?: number };
+
+    /** POST /auth/signup with a password for `proven`, and this email token (if any). */
+    const signUpProven = async (emailVerificationToken: string | undefined) => {
+      const { phone, token } = await verifiedPhone(app, nextPhone);
+      return request(server())
+        .post('/auth/signup')
+        .send({
+          phone: phone,
+          phoneVerificationToken: token,
+          credentials: {
+            type: 'password',
+            email: proven,
+            password: 'password123',
+            emailVerificationToken: emailVerificationToken,
+          },
+        });
+    };
+
+    it('24. no email proof → 400', async () => {
+      const res = await signUpProven(undefined);
+
+      expect(res.status).toBe(400);
+      expect((res.body as MessageBody).message).toContain(
+        'credentials.emailVerificationToken should not be empty',
+      );
+    });
+
+    it('25. a CONTACT_EMAIL proof of the same address → 400: a code works only for its purpose', async () => {
+      const contactProof = await emailProof(app, proven, 'CONTACT_EMAIL');
+
+      const res = await signUpProven(contactProof);
+
+      expect(res.status).toBe(400);
+      expect((res.body as MessageBody).message).toBe(
+        'Invalid or expired email verification',
+      );
+    });
+
+    it('26. a SIGNUP proof → 201, and the login email is stored as proven', async () => {
+      const signupProof = await emailProof(app, proven, 'SIGNUP');
+
+      const res = await signUpProven(signupProof);
+
+      expect(res.status).toBe(201);
+
+      const login = await prisma.accountLoginMethod.findFirstOrThrow({
+        where: { method: 'local', email: proven },
+      });
+      expect(login.emailVerified).toBe(true);
+    });
+
+    it('27. a SIGNUP code for an address that is already a login → 409, nothing sent', async () => {
+      const res = await request(server())
+        .post('/auth/email/start')
+        .send({ email: proven, purpose: 'SIGNUP' })
+        .expect(409);
+
+      expect((res.body as MessageBody).message).toBe(
+        'Email already registered',
+      );
+    });
+
+    it('28. two purposes for one address at once: no wait; the same purpose again waits (429)', async () => {
+      const address = 'two-codes@e2e.test';
+      const startCode = (purpose: string) =>
+        request(server())
+          .post('/auth/email/start')
+          .send({ email: address, purpose: purpose });
+
+      await startCode('SIGNUP').expect(200);
+      await startCode('CONTACT_EMAIL').expect(200);
+      const again = await startCode('SIGNUP').expect(429);
+      expect((again.body as MessageBody).retryAfterSeconds).toBeGreaterThan(0);
     });
   });
 });

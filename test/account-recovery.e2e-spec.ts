@@ -8,6 +8,7 @@ import { PrismaService } from '../src/prisma/prisma.service';
 import { NotificationEvent } from '../src/notifications/notification-events';
 import { maskEmail } from '../src/auth/mask-email';
 import { testPhones, verifiedPhoneToken } from './helpers/phone';
+import { emailProof } from './helpers/email';
 
 // The reset email is delivered asynchronously (queue + worker): allow polling.
 jest.setTimeout(30_000);
@@ -102,6 +103,7 @@ describe('Account recovery (e2e)', () => {
           type: 'password',
           email: ownerEmail,
           password: oldPassword,
+          emailVerificationToken: await emailProof(app, ownerEmail, 'SIGNUP'),
         },
       })
       .expect(201);
@@ -232,18 +234,22 @@ describe('Account recovery (e2e)', () => {
       );
       expect(notification.subject).toBe('[Inventra] 비밀번호가 변경되었습니다');
 
-      const inbox = await waitFor(async () => {
+      // the inbox also holds the sign-up's email code: look for this one
+      const changed = await waitFor(async () => {
         const response = await fetch(
           `${mailpitApi}/search?query=${encodeURIComponent(`to:${ownerEmail}`)}`,
         );
         const body = (await response.json()) as {
           messages: { Subject: string }[];
         };
-        return body.messages.length > 0 ? body : null;
+        return (
+          body.messages.find(
+            (message) =>
+              message.Subject === '[Inventra] 비밀번호가 변경되었습니다',
+          ) ?? null
+        );
       });
-      expect(inbox.messages[0].Subject).toBe(
-        '[Inventra] 비밀번호가 변경되었습니다',
-      );
+      expect(changed.Subject).toBe('[Inventra] 비밀번호가 변경되었습니다');
     });
 
     it('exactly one "password changed" email, not one per attempt', async () => {
