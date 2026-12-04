@@ -55,7 +55,10 @@ describe('Purchase Reservations (e2e)', () => {
         transform: true,
       }),
     );
-    await app.init();
+    // Our own port on 127.0.0.1, where supertest connects. Left to supertest,
+    // each request binds a random port on '::', and macOS lets that share a
+    // port another program holds on 127.0.0.1, which then gets the request.
+    await app.listen(0, '127.0.0.1');
     http = app.getHttpServer();
     const accounts = suiteAccounts(app, {
       nextPhone: nextPhone,

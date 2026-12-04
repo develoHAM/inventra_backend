@@ -58,7 +58,7 @@
   - `leaving.e2e`'s re-sign-up of a deleted account's email within 60 s answers 429 (correct), so that test moves Han's earlier codes back two minutes;
   - `account-recovery.e2e` finds the "password changed" email by subject, since the inbox now also holds the sign-up code;
   - sign-ups that must fail on the phone or a taken email send `emailVerificationToken: 'never-spent'`.
-- **One run saw an unexplained 401** in `profiles.e2e:293`: a request right after one that passed with the same token, the staff profile ACTIVE throughout. Concurrent profile lookups were ruled out (200 rounds, 0 nulls), and the next two runs passed. Watch for it.
+- **One run saw an unexplained 401** in `profiles.e2e:293`: a request right after one that passed with the same token, the staff profile ACTIVE throughout. Concurrent profile lookups were ruled out (200 rounds, 0 nulls), and the next two runs passed. Explained in Task 2: a port collision in the test harness, now fixed.
 
 **Files:**
 - Modify:
@@ -124,7 +124,22 @@
 - [ ] **Step 9 (human):** `npm run test:e2e 2>&1 | tee e2e.log`. Expected: all green.
 - [ ] **Step 10:** Commit and push: `feat(email-verification,auth)!: email codes carry a purpose; a password sign-up proves its email`.
 
-### Task 2: Recovery: find your email without a proof; reset with an email code
+### Task 2: Recovery: find your email without a proof; reset with an email code — ✅ done (unit 1539, e2e 367, measured 2026-12-05)
+
+**As built:**
+- **No proven login at reset → the same 400 as a bad code** (`Invalid or expired email verification`), after the commit. A reset code is only sent to a proven login, so this branch means the login vanished between the code and the reset; the same words tell a prober nothing.
+- **`FIND_ID` and `RESET_PASSWORD` stay in the enum** (old `phone_verifications` rows use them). `@IsIn` refuses them at `phone/start`:
+  - `verifiedPhoneToken`'s `purpose` narrows to `'SIGNUP' | 'DELETE_ACCOUNT'`;
+  - `leaving.e2e` keeps "a proof for another purpose" covered by inserting a FIND_ID proof as the service stored them before;
+  - `phone-verification.e2e` checks that both purposes are refused at start (400).
+- **Extra e2e:**
+  - `/auth/find-id` → 404;
+  - the seeded admin's hint equals `emailHint(SEED_ADMIN_EMAIL)`;
+  - a reset code for a non-login address stores its row (nothing sent), and a second request → 429, the same wait as a real login.
+- **The one-off 401s were the test harness** (e2e run 1: 357/367, the push suite's `beforeAll`; also Task 1's `profiles.e2e:293`).
+  - Cause: given an app that isn't listening, supertest calls `listen(0)` for each request (bound to `::`) and connects to `127.0.0.1:<port>`. macOS lets `::` share a port another program holds on 127.0.0.1, and that program gets the request.
+  - Reproduced: a VS Code helper holds 127.0.0.1:50680 and answers 401.
+  - Fix: every e2e suite listens on its own port, `await app.listen(0, '127.0.0.1')`, in place of `app.init()`. Run 2: 367/367.
 
 **Files:**
 - Create: `src/auth/dto/find-email.dto.ts` (`{ phone }`, normalized like every phone; replaces `find-id.dto.ts`, deleted).

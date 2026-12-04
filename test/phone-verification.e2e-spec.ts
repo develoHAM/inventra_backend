@@ -66,7 +66,10 @@ describe('Phone verification (e2e)', () => {
         transform: true,
       }),
     );
-    await app.init();
+    // Our own port on 127.0.0.1, where supertest connects. Left to supertest,
+    // each request binds a random port on '::', and macOS lets that share a
+    // port another program holds on 127.0.0.1, which then gets the request.
+    await app.listen(0, '127.0.0.1');
     prisma = app.get(PrismaService);
     http = app.getHttpServer();
     fakeVerifier = app.get(FakePhoneVerifier);
@@ -165,17 +168,30 @@ describe('Phone verification (e2e)', () => {
     expect(response.body.message).toBe('Invalid or expired verification token');
   });
 
-  it('a FIND_ID token cannot be used to sign up', async () => {
+  it.each(['FIND_ID', 'RESET_PASSWORD'])(
+    'a %s proof can no longer be started: nothing takes one (400)',
+    async (purpose) => {
+      await start(nextPhone(), purpose).expect(400);
+    },
+  );
+
+  it('a DELETE_ACCOUNT token cannot be used to sign up', async () => {
     const phone = nextPhone();
-    const started = await start(phone, 'FIND_ID').expect(200);
-    fakeVerifier.receive(phone, started.body.code);
-    const findIdToken = (await confirm(started.body.verificationId).expect(200))
-      .body.verificationToken;
+    const started = (await start(phone, 'DELETE_ACCOUNT').expect(200)).body as {
+      verificationId: string;
+      code: string;
+    };
+    fakeVerifier.receive(phone, started.code);
+    const deleteToken = (
+      (await confirm(started.verificationId).expect(200)).body as {
+        verificationToken: string;
+      }
+    ).verificationToken;
 
     await signUpWith({
-      email: 'find-id@pv.test',
+      email: 'delete-account@pv.test',
       phone: phone,
-      phoneVerificationToken: findIdToken,
+      phoneVerificationToken: deleteToken,
     }).expect(400);
   });
 

@@ -9,7 +9,7 @@ import type {
   SocialIdentity,
   SocialProvider,
 } from '../src/social-auth/verifiers/social-identity-verifier';
-import { testPhones, verifiedPhone, verifiedPhoneToken } from './helpers/phone';
+import { testPhones, verifiedPhone } from './helpers/phone';
 import { createCompany, joinCompany, switchTo } from './helpers/accounts';
 import type { Session } from './helpers/accounts';
 
@@ -20,7 +20,7 @@ jest.setTimeout(30_000);
  * Social login end to end, with SOCIAL_VERIFIER=fake standing in for the
  * providers: sign-in (SIGNUP_REQUIRED → signup with the ticket → LOGGED_IN),
  * nonces, a member whose contact email is proven by an emailed code read
- * from Mailpit, login methods (link, add a password, unlink), find-my-ID,
+ * from Mailpit, login methods (link, add a password, unlink), find-email,
  * lowercase emails and one account per password email.
  */
 describe('Social login (e2e)', () => {
@@ -168,7 +168,10 @@ describe('Social login (e2e)', () => {
         transform: true,
       }),
     );
-    await app.init();
+    // Our own port on 127.0.0.1, where supertest connects. Left to supertest,
+    // each request binds a random port on '::', and macOS lets that share a
+    // port another program holds on 127.0.0.1, which then gets the request.
+    await app.listen(0, '127.0.0.1');
     prisma = app.get(PrismaService);
     fake = app.get(FakeSocialVerifier);
     http = app.getHttpServer();
@@ -404,14 +407,12 @@ describe('Social login (e2e)', () => {
       ).body.accessToken;
     });
 
-    it('find-my-ID tells a social-only member HOW they sign in', async () => {
-      const token = await verifiedPhoneToken(app, memberPhone.phone, 'FIND_ID');
-
+    it('find-email for a social-only member: no hint, and the provider is not named', async () => {
       const response = await request(http)
-        .post('/auth/find-id')
-        .send({ phone: memberPhone.phone, phoneVerificationToken: token })
+        .post('/auth/find-email')
+        .send({ phone: memberPhone.phone })
         .expect(200);
-      expect(response.body).toEqual({ email: null, providers: ['apple'] });
+      expect(response.body).toEqual({ emailHint: null });
     });
   });
 
@@ -604,17 +605,12 @@ describe('Social login (e2e)', () => {
       expect(response.body.message).toBe('Email already registered');
     });
 
-    it('find-my-ID shows the password email (masked) AND the providers', async () => {
-      const token = await verifiedPhoneToken(app, ownerPhone, 'FIND_ID');
-
+    it('find-email shows the added password email as a hint (and never the providers)', async () => {
       const response = await request(http)
-        .post('/auth/find-id')
-        .send({ phone: ownerPhone, phoneVerificationToken: token })
+        .post('/auth/find-email')
+        .send({ phone: ownerPhone })
         .expect(200);
-      expect(response.body).toEqual({
-        email: 'ow***@social.test',
-        providers: ['kakao', 'apple'],
-      });
+      expect(response.body).toEqual({ emailHint: 'ow*****@s****.test' });
     });
 
     it('unlinks Apple: gone from the list, and Apple is asked to forget us (with the decrypted token)', async () => {

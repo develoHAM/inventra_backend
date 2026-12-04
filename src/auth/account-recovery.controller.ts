@@ -1,7 +1,7 @@
 import { Body, Controller, HttpCode, HttpStatus, Post } from '@nestjs/common';
 import { Public } from './decorators/public.decorator';
 import { AccountRecoveryService } from './account-recovery.service';
-import { FindIdDto } from './dto/find-id.dto';
+import { FindEmailDto } from './dto/find-email.dto';
 import { ResetPasswordDto } from './dto/reset-password.dto';
 
 @Controller('auth')
@@ -10,10 +10,10 @@ export class AccountRecoveryController {
 
   // Public: someone recovering their account cannot log in.
   @Public()
-  @Post('find-id')
+  @Post('find-email')
   @HttpCode(HttpStatus.OK)
-  findId(@Body() dto: FindIdDto) {
-    return this.accountRecovery.findId(dto.phone, dto.phoneVerificationToken);
+  findEmail(@Body() dto: FindEmailDto) {
+    return this.accountRecovery.findEmail(dto.phone);
   }
 
   @Public()
@@ -22,8 +22,7 @@ export class AccountRecoveryController {
   resetPassword(@Body() dto: ResetPasswordDto): Promise<void> {
     return this.accountRecovery.resetPassword({
       email: dto.email,
-      phone: dto.phone,
-      token: dto.phoneVerificationToken,
+      token: dto.emailVerificationToken,
       newPassword: dto.newPassword,
     });
   }

@@ -10,7 +10,8 @@ const EMAIL_AND_PUSH = [NotificationChannel.EMAIL, NotificationChannel.PUSH];
 /**
  * Which channels each event uses. Record<…> makes the table exhaustive:
  * a new event that isn't listed here is a compile error.
- * Every event is email + push (decision 2026-09-27).
+ * Every event is email + push (decision 2026-09-27), except
+ * account.emailLookedUp (email only, 2026-12-03).
  */
 export const EVENT_CHANNELS: Record<
   NotificationEventName,
@@ -30,4 +31,7 @@ export const EVENT_CHANNELS: Record<
   [NotificationEvent.AUDIT_APPLIED]: EMAIL_AND_PUSH,
   [NotificationEvent.STOCK_BELOW_TARGET]: EMAIL_AND_PUSH,
   [NotificationEvent.ACCOUNT_PASSWORD_RESET]: EMAIL_AND_PUSH,
+  // The one exception: the alert is about the inbox it lands in, and a push
+  // each time a stranger types the number would be noise.
+  [NotificationEvent.ACCOUNT_EMAIL_LOOKED_UP]: [NotificationChannel.EMAIL],
 };

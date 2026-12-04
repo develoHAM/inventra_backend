@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto';
 import { INestApplication, ValidationPipe } from '@nestjs/common';
 import { Test } from '@nestjs/testing';
 import { jest } from '@jest/globals';
@@ -174,7 +175,10 @@ describe('Leaving (e2e)', () => {
         transform: true,
       }),
     );
-    await app.init();
+    // Our own port on 127.0.0.1, where supertest connects. Left to supertest,
+    // each request binds a random port on '::', and macOS lets that share a
+    // port another program holds on 127.0.0.1, which then gets the request.
+    await app.listen(0, '127.0.0.1');
     prisma = app.get(PrismaService);
     http = app.getHttpServer() as Parameters<typeof request>[0];
     accounts = suiteAccounts(app, {
@@ -1029,8 +1033,22 @@ describe('Leaving (e2e)', () => {
       );
     });
 
-    it('a proof for another purpose (FIND_ID) → 400, nothing deleted', async () => {
-      const findIdProof = await verifiedPhoneToken(app, hanPhone, 'FIND_ID');
+    it('a proof for another purpose (a FIND_ID one, left from before) → 400, nothing deleted', async () => {
+      // FIND_ID proofs are no longer issued, but one confirmed just before the
+      // change would still be live for 10 minutes: stored as the service
+      // stores a confirmed proof (only the token's SHA-256).
+      const findIdProof = 'a-find-id-proof-from-before';
+      await prisma.phoneVerification.create({
+        data: {
+          phone: hanPhone,
+          purpose: 'FIND_ID',
+          code: '000000',
+          expiresAt: new Date(Date.now() + 5 * 60 * 1000),
+          verifiedAt: new Date(),
+          tokenHash: createHash('sha256').update(findIdProof).digest('hex'),
+          tokenExpiresAt: new Date(Date.now() + 10 * 60 * 1000),
+        },
+      });
 
       const refused = await deleteMe(han.accessToken, findIdProof).expect(400);
 

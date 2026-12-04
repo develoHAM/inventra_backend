@@ -1,149 +1,169 @@
-import { BadRequestException, NotFoundException } from '@nestjs/common';
+import {
+  BadRequestException,
+  HttpStatus,
+  NotFoundException,
+} from '@nestjs/common';
 import { AccountRecoveryService } from './account-recovery.service';
-import { PhoneVerificationPurpose } from '../generated/prisma/enums';
+import type { EmailVerificationService } from '../email-verification/email-verification.service';
+import { EmailVerificationPurpose } from '../generated/prisma/enums';
 import { NotificationEvent } from '../notifications/notification-events';
 
 describe('AccountRecoveryService', () => {
   let service: AccountRecoveryService;
   let tx: {
-    account: { findFirst: jest.Mock };
     accountLoginMethod: { findFirst: jest.Mock; update: jest.Mock };
     refreshToken: { updateMany: jest.Mock };
   };
-  let prisma: { $transaction: jest.Mock };
-  let phoneVerification: { consume: jest.Mock };
+  let prisma: {
+    emailLookup: { count: jest.Mock; create: jest.Mock };
+    account: { findFirst: jest.Mock };
+    $transaction: jest.Mock;
+  };
+  let emailVerification: { consume: jest.Mock };
   let passwordService: { hash: jest.Mock };
   let eventEmitter: { emit: jest.Mock };
 
   const phone = '01012345678';
+  const now = new Date('2026-12-04T10:00:00.000Z');
 
   beforeEach(() => {
+    jest.useFakeTimers({ now: now });
     tx = {
-      // find-ID: the account on the phone, with each way it signs in (oldest first)
-      account: {
-        findFirst: jest.fn().mockResolvedValue({
-          loginMethods: [{ method: 'local', email: 'owner@example.com' }],
-        }),
-      },
       accountLoginMethod: {
-        findFirst: jest.fn().mockResolvedValue({ email: 'owner@example.com' }),
+        findFirst: jest.fn().mockResolvedValue({
+          id: 'login-1',
+          accountId: 'account-1',
+        }),
         update: jest.fn().mockResolvedValue({}),
       },
       refreshToken: { updateMany: jest.fn().mockResolvedValue({ count: 2 }) },
     };
-    prisma = { $transaction: jest.fn(async (callback: any) => callback(tx)) };
-    phoneVerification = { consume: jest.fn().mockResolvedValue(undefined) };
+    prisma = {
+      emailLookup: {
+        count: jest.fn().mockResolvedValue(0),
+        create: jest.fn().mockResolvedValue({ id: 'lookup-1' }),
+      },
+      // find-email: the live account on the number, with its password login
+      account: {
+        findFirst: jest.fn().mockResolvedValue({
+          id: 'account-1',
+          loginMethods: [{ email: 'owner@example.com' }],
+        }),
+      },
+      $transaction: jest.fn(
+        (callback: (client: typeof tx) => Promise<unknown>) => callback(tx),
+      ),
+    };
+    emailVerification = { consume: jest.fn().mockResolvedValue(undefined) };
     passwordService = { hash: jest.fn().mockResolvedValue('new-hash') };
     eventEmitter = { emit: jest.fn().mockReturnValue(true) };
     service = new AccountRecoveryService(
       prisma as any,
-      phoneVerification as any,
+      emailVerification as unknown as EmailVerificationService,
       passwordService as any,
       eventEmitter as any,
     );
   });
 
-  describe('findId', () => {
-    it('a password user: the masked email, no providers', async () => {
-      await expect(service.findId(phone, 'find-token')).resolves.toEqual({
-        email: 'ow***@example.com',
-        providers: [],
+  afterEach(() => {
+    jest.useRealTimers();
+  });
+
+  describe('findEmail (no proof: a hint on screen, an alert in the inbox)', () => {
+    it('a password login → its hint', async () => {
+      await expect(service.findEmail(phone)).resolves.toEqual({
+        emailHint: 'ow*****@e****.com',
       });
     });
 
-    it('a social-only user: no email, but how they sign in (instead of a dead end)', async () => {
-      tx.account.findFirst.mockResolvedValue({
-        loginMethods: [
-          { method: 'kakao', email: 'owner@kakao.com' },
-          { method: 'apple', email: null },
-        ],
-      });
+    it('looks up the live account on the number, and only its password login', async () => {
+      await service.findEmail(phone);
 
-      await expect(service.findId(phone, 'find-token')).resolves.toEqual({
-        email: null,
-        providers: ['kakao', 'apple'],
-      });
-    });
-
-    it('both: the password email AND the providers (a provider email is never shown)', async () => {
-      tx.account.findFirst.mockResolvedValue({
-        loginMethods: [
-          { method: 'local', email: 'owner@example.com' },
-          { method: 'google', email: 'owner@gmail.com' },
-        ],
-      });
-
-      await expect(service.findId(phone, 'find-token')).resolves.toEqual({
-        email: 'ow***@example.com',
-        providers: ['google'],
-      });
-    });
-
-    it('spends a FIND_ID token for that phone, inside the transaction, before looking anything up', async () => {
-      await service.findId(phone, 'find-token');
-
-      expect(phoneVerification.consume).toHaveBeenCalledWith(tx, {
-        token: 'find-token',
-        phone: phone,
-        purpose: PhoneVerificationPurpose.FIND_ID,
-      });
-      expect(
-        phoneVerification.consume.mock.invocationCallOrder[0],
-      ).toBeLessThan(tx.account.findFirst.mock.invocationCallOrder[0]);
-    });
-
-    it('looks up the live account on that phone, with its logins oldest first', async () => {
-      await service.findId(phone, 'find-token');
-
-      expect(tx.account.findFirst).toHaveBeenCalledWith({
+      expect(prisma.account.findFirst).toHaveBeenCalledWith({
         where: { phone: phone, deletedAt: null },
         select: {
+          id: true,
           loginMethods: {
-            select: { method: true, email: true },
-            orderBy: { createdAt: 'asc' },
+            where: { method: 'local' },
+            select: { email: true },
           },
         },
       });
     });
 
-    it('an invalid token (wrong purpose, reused, expired) gets 400 and looks nothing up', async () => {
-      phoneVerification.consume.mockRejectedValue(
-        new BadRequestException('Invalid or expired verification token'),
-      );
+    it('a social-only account → null: no hint, and the providers are not named', async () => {
+      prisma.account.findFirst.mockResolvedValue({
+        id: 'account-1',
+        loginMethods: [],
+      });
 
-      await expect(service.findId(phone, 'signup-token')).rejects.toThrow(
-        BadRequestException,
-      );
-      expect(tx.account.findFirst).not.toHaveBeenCalled();
+      await expect(service.findEmail(phone)).resolves.toEqual({
+        emailHint: null,
+      });
+      expect(eventEmitter.emit).not.toHaveBeenCalled(); // no email to alert
     });
 
-    it('404s when no account uses the phone — and the token stays spent (committed)', async () => {
-      tx.account.findFirst.mockResolvedValue(null);
+    it('a hint → account.emailLookedUp for that account (the alert email)', async () => {
+      await service.findEmail(phone);
 
-      await expect(service.findId(phone, 'find-token')).rejects.toThrow(
+      expect(eventEmitter.emit).toHaveBeenCalledWith(
+        NotificationEvent.ACCOUNT_EMAIL_LOOKED_UP,
+        { accountId: 'account-1' },
+      );
+    });
+
+    it('no live account on the number → 404, no alert', async () => {
+      prisma.account.findFirst.mockResolvedValue(null);
+
+      await expect(service.findEmail(phone)).rejects.toThrow(
         new NotFoundException('No account uses this phone'),
       );
-      // the transaction resolved (commit), so the consumption is kept
-      await expect(
-        prisma.$transaction.mock.results[0].value,
-      ).resolves.toBeNull();
+      expect(eventEmitter.emit).not.toHaveBeenCalled();
+    });
+
+    it('counts the number’s lookups over the last 24 h', async () => {
+      await service.findEmail(phone);
+
+      expect(prisma.emailLookup.count).toHaveBeenCalledWith({
+        where: {
+          phone: phone,
+          createdAt: { gte: new Date('2026-12-03T10:00:00.000Z') },
+        },
+      });
+    });
+
+    it('records this lookup BEFORE looking the account up, so unknown numbers count too', async () => {
+      prisma.account.findFirst.mockResolvedValue(null);
+
+      await service.findEmail(phone).catch(() => undefined);
+
+      expect(prisma.emailLookup.create).toHaveBeenCalledWith({
+        data: { phone: phone },
+      });
+      expect(
+        prisma.emailLookup.create.mock.invocationCallOrder[0],
+      ).toBeLessThan(prisma.account.findFirst.mock.invocationCallOrder[0]);
+    });
+
+    it('the 6th lookup of a number in 24 h → 429, nothing recorded or looked up', async () => {
+      prisma.emailLookup.count.mockResolvedValue(5);
+
+      await expect(service.findEmail(phone)).rejects.toMatchObject({
+        status: HttpStatus.TOO_MANY_REQUESTS,
+        message: 'Too many lookups for this phone today',
+      });
+      expect(prisma.emailLookup.create).not.toHaveBeenCalled();
+      expect(prisma.account.findFirst).not.toHaveBeenCalled();
+      expect(eventEmitter.emit).not.toHaveBeenCalled();
     });
   });
 
-  describe('resetPassword', () => {
+  describe('resetPassword (a RESET_PASSWORD email code, no phone)', () => {
     const input = {
       email: 'owner@example.com',
-      phone: phone,
       token: 'reset-token',
       newPassword: 'brand-new-password',
     };
-
-    beforeEach(() => {
-      tx.accountLoginMethod.findFirst.mockResolvedValue({
-        id: 'login-1',
-        accountId: 'account-1',
-      });
-    });
 
     it('hashes the new password BEFORE opening the transaction (keeps it short)', async () => {
       await service.resetPassword(input);
@@ -154,29 +174,30 @@ describe('AccountRecoveryService', () => {
       );
     });
 
-    it('spends a RESET_PASSWORD token for that phone first', async () => {
+    it('spends a RESET_PASSWORD proof for that email first, inside the transaction', async () => {
       await service.resetPassword(input);
 
-      expect(phoneVerification.consume).toHaveBeenCalledWith(tx, {
+      expect(emailVerification.consume).toHaveBeenCalledWith(tx, {
         token: 'reset-token',
-        phone: phone,
-        purpose: PhoneVerificationPurpose.RESET_PASSWORD,
+        email: 'owner@example.com',
+        purpose: EmailVerificationPurpose.RESET_PASSWORD,
       });
       expect(
-        phoneVerification.consume.mock.invocationCallOrder[0],
+        emailVerification.consume.mock.invocationCallOrder[0],
       ).toBeLessThan(
         tx.accountLoginMethod.findFirst.mock.invocationCallOrder[0],
       );
     });
 
-    it('requires the EMAIL to belong to the account that owns the PHONE (both factors)', async () => {
+    it('only a PROVEN password login of a live account can be reset', async () => {
       await service.resetPassword(input);
 
       expect(tx.accountLoginMethod.findFirst).toHaveBeenCalledWith({
         where: {
           method: 'local',
           email: 'owner@example.com',
-          account: { phone: phone, deletedAt: null },
+          emailVerified: true,
+          account: { deletedAt: null },
         },
         select: { id: true, accountId: true },
       });
@@ -196,7 +217,7 @@ describe('AccountRecoveryService', () => {
 
       expect(tx.refreshToken.updateMany).toHaveBeenCalledWith({
         where: { accountId: 'account-1', revokedAt: null },
-        data: { revokedAt: expect.any(Date) },
+        data: { revokedAt: now },
       });
     });
 
@@ -216,24 +237,24 @@ describe('AccountRecoveryService', () => {
       await expect(service.resetPassword(input)).resolves.toBeUndefined();
     });
 
-    it('an email that is not this phone’s account → 400, nothing changed, token spent', async () => {
+    it('no proven password login with that email → one generic 400, nothing changed, the proof spent', async () => {
       tx.accountLoginMethod.findFirst.mockResolvedValue(null);
 
       await expect(service.resetPassword(input)).rejects.toThrow(
-        new BadRequestException('Email and phone do not match an account'),
+        new BadRequestException('Invalid or expired email verification'),
       );
       expect(tx.accountLoginMethod.update).not.toHaveBeenCalled();
       expect(tx.refreshToken.updateMany).not.toHaveBeenCalled();
       expect(eventEmitter.emit).not.toHaveBeenCalled();
-      // committed, so the token stays spent
+      // committed, so the proof stays spent: every attempt costs a new code
       await expect(
         prisma.$transaction.mock.results[0].value,
       ).resolves.toBeNull();
     });
 
-    it('an invalid token (e.g. a FIND_ID token) → 400, nothing looked up or changed', async () => {
-      phoneVerification.consume.mockRejectedValue(
-        new BadRequestException('Invalid or expired verification token'),
+    it('an invalid proof (another purpose, reused, expired) → its 400, nothing looked up or changed', async () => {
+      emailVerification.consume.mockRejectedValue(
+        new BadRequestException('Invalid or expired email verification'),
       );
 
       await expect(service.resetPassword(input)).rejects.toThrow(

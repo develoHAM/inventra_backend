@@ -19,6 +19,7 @@ import type {
   MemberRoleChangedEvent,
   OrderCreatedEvent,
   StockBelowTargetEvent,
+  AccountEmailLookedUpEvent,
   AccountPasswordResetEvent,
 } from './notification-events';
 
@@ -374,6 +375,19 @@ export class NotificationsListener {
         cornerId: placement.companyStoreId,
         placementId: String(event.placementId),
       },
+    });
+  }
+
+  @OnEvent(NotificationEvent.ACCOUNT_EMAIL_LOOKED_UP)
+  async handleAccountEmailLookedUp(
+    event: AccountEmailLookedUpEvent,
+  ): Promise<void> {
+    // About the sign-in, like a password reset: its password-login email
+    // (email only, see EVENT_CHANNELS). Nobody is excluded.
+    await this.notifications.notifyAccount({
+      accountId: event.accountId,
+      eventType: NotificationEvent.ACCOUNT_EMAIL_LOOKED_UP,
+      message: notificationTemplates.emailLookedUp(),
     });
   }
 

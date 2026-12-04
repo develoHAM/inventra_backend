@@ -373,6 +373,26 @@ describe('NotificationsListener', () => {
     });
   });
 
+  describe('account.emailLookedUp', () => {
+    it('notifies the ACCOUNT (its password-login email): the lookup alert', async () => {
+      await listener.handleAccountEmailLookedUp({ accountId: 'account-1' });
+
+      expect(notifications.notifyAccount).toHaveBeenCalledWith({
+        accountId: 'account-1',
+        eventType: NotificationEvent.ACCOUNT_EMAIL_LOOKED_UP,
+        message: notificationTemplates.emailLookedUp(),
+      });
+      expect(notifications.notifyProfiles).not.toHaveBeenCalled();
+    });
+
+    it('the alert copy, exactly', () => {
+      expect(notificationTemplates.emailLookedUp()).toEqual({
+        subject: '[Inventra] 로그인 이메일 조회 안내',
+        body: '전화번호로 Inventra 로그인 이메일이 조회되었습니다. 이 메일을 받은 주소가 로그인 이메일입니다. 비밀번호를 잊으셨다면 앱의 비밀번호 재설정에서 이 주소로 인증번호를 받아 주세요. 본인이 조회하지 않았다면 아무것도 바뀌지 않으니 무시하셔도 됩니다.',
+      });
+    });
+  });
+
   describe('notificationTemplates.passwordReset', () => {
     it('has a subject and tells the user what to do if it was not them', () => {
       const message = notificationTemplates.passwordReset();

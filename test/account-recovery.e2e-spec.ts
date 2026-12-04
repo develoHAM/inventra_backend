@@ -3,20 +3,23 @@ import { Test } from '@nestjs/testing';
 import { jest } from '@jest/globals';
 import request from 'supertest';
 import { AppModule } from '../src/app.module';
-import { NotificationStatus } from '../src/generated/prisma/enums';
+import {
+  EmailVerificationPurpose,
+  NotificationStatus,
+} from '../src/generated/prisma/enums';
 import { PrismaService } from '../src/prisma/prisma.service';
 import { NotificationEvent } from '../src/notifications/notification-events';
-import { maskEmail } from '../src/auth/mask-email';
+import { emailHint } from '../src/auth/mask-email';
 import { testPhones, verifiedPhoneToken } from './helpers/phone';
-import { emailProof } from './helpers/email';
+import { clearInbox, emailProof, inbox, waitFor } from './helpers/email';
 
-// The reset email is delivered asynchronously (queue + worker): allow polling.
+// The emails are delivered asynchronously (queue + worker): allow polling.
 jest.setTimeout(30_000);
 
 /**
- * Find my ID and password reset, end to end: OCTOMO verification (fake)
- * → find-id / reset-password → sessions revoked → "password changed" email
- * lands in Mailpit.
+ * Recovery without the phone, end to end: find your email by typing the
+ * number (a hint on screen, an alert in the inbox), then reset the password
+ * with an email code → sessions revoked → "password changed" lands in Mailpit.
  */
 describe('Account recovery (e2e)', () => {
   let app: INestApplication;
@@ -24,7 +27,6 @@ describe('Account recovery (e2e)', () => {
   // Nest types its HTTP server as any; supertest wants its own type
   let http: Parameters<typeof request>[0];
 
-  const mailpitApi = `http://localhost:${process.env.MAILPIT_UI_PORT ?? 8025}/api/v1`;
   const ownerEmail = 'owner@ar.test';
   const oldPassword = 'password123';
   const newPassword = 'brand-new-password';
@@ -36,39 +38,18 @@ describe('Account recovery (e2e)', () => {
 
   let oldRefreshToken: string;
 
+  type MessageBody = { message: string };
+
   const login = (email: string, password: string) =>
     request(http)
       .post('/auth/login')
       .send({ email: email, password: password });
-  const findId = (phone: string, token: string) =>
-    request(http)
-      .post('/auth/find-id')
-      .send({ phone: phone, phoneVerificationToken: token });
+  const findEmail = (phone: string) =>
+    request(http).post('/auth/find-email').send({ phone: phone });
   const resetPassword = (body: Record<string, unknown>) =>
     request(http)
       .post('/auth/reset-password')
-      .send({
-        email: ownerEmail,
-        phone: ownerPhone,
-        newPassword: newPassword,
-        ...body,
-      });
-
-  // Delivery is asynchronous, so poll instead of asserting once.
-  const waitFor = async <T>(
-    probe: () => Promise<T | null>,
-    timeoutMs = 10_000,
-  ): Promise<T> => {
-    const deadline = Date.now() + timeoutMs;
-    while (Date.now() < deadline) {
-      const value = await probe();
-      if (value) {
-        return value;
-      }
-      await new Promise((resolve) => setTimeout(resolve, 200));
-    }
-    throw new Error(`waitFor timed out after ${timeoutMs}ms`);
-  };
+      .send({ email: ownerEmail, newPassword: newPassword, ...body });
 
   beforeAll(async () => {
     const moduleRef = await Test.createTestingModule({
@@ -82,18 +63,18 @@ describe('Account recovery (e2e)', () => {
         transform: true,
       }),
     );
-    await app.init();
+    // Our own port on 127.0.0.1, where supertest connects. Left to supertest,
+    // each request binds a random port on '::', and macOS lets that share a
+    // port another program holds on 127.0.0.1, which then gets the request.
+    await app.listen(0, '127.0.0.1');
     prisma = app.get(PrismaService);
     http = app.getHttpServer() as Parameters<typeof request>[0];
 
-    // an earlier run must not make the Mailpit check pass
-    await fetch(
-      `${mailpitApi}/search?query=${encodeURIComponent(`to:${ownerEmail}`)}`,
-      { method: 'DELETE' },
-    );
+    // an earlier run must not make the Mailpit checks pass
+    await clearInbox(ownerEmail);
 
-    // the account to recover: a sign-in with a verified phone and a
-    // password (recovery is about the sign-in, so no company is needed)
+    // the account to recover: a sign-in with a verified phone and a proven
+    // password email (recovery is about the sign-in, so no company is needed)
     await request(http)
       .post('/auth/signup')
       .send({
@@ -109,42 +90,63 @@ describe('Account recovery (e2e)', () => {
       .expect(201);
 
     // a logged-in session that the reset must end
-    oldRefreshToken = (await login(ownerEmail, oldPassword).expect(201)).body
-      .refreshToken;
+    oldRefreshToken = (
+      (await login(ownerEmail, oldPassword).expect(201)).body as {
+        refreshToken: string;
+      }
+    ).refreshToken;
   });
 
   afterAll(async () => {
     await app.close();
   });
 
-  describe('find my ID', () => {
-    it('a verified phone reveals its account’s email, masked', async () => {
-      const token = await verifiedPhoneToken(app, ownerPhone, 'FIND_ID');
+  describe('find your email: no proof, a hint on screen, an alert in the inbox', () => {
+    it('the number on the account, typed with dashes (Review Focus 5) → the hint', async () => {
+      const response = await findEmail(ownerPhoneDashed).expect(200);
 
-      // typed with dashes, as people do
-      const response = await findId(ownerPhoneDashed, token).expect(200);
-      expect(response.body).toEqual({ email: 'ow***@ar.test', providers: [] });
+      expect(response.body).toEqual({ emailHint: 'ow*****@a****.test' });
     });
 
-    it('the token is single-use', async () => {
-      const token = await verifiedPhoneToken(app, ownerPhone, 'FIND_ID');
-      await findId(ownerPhone, token).expect(200);
+    it('…and the owner is alerted at that address', async () => {
+      const alert = await waitFor(async () => {
+        const messages = await inbox(ownerEmail);
+        return (
+          messages.find(
+            (message) =>
+              message.Subject === '[Inventra] 로그인 이메일 조회 안내',
+          ) ?? null
+        );
+      });
 
-      await findId(ownerPhone, token).expect(400);
+      expect(alert.Subject).toBe('[Inventra] 로그인 이메일 조회 안내');
     });
 
-    it('a phone with no account gets 404', async () => {
+    it('a number nobody has → 404', async () => {
+      const response = await findEmail(nextPhone()).expect(404);
+
+      expect((response.body as MessageBody).message).toBe(
+        'No account uses this phone',
+      );
+    });
+
+    it('the 6th lookup of one number in a day → 429, whether or not anyone has it', async () => {
       const strangerPhone = nextPhone();
-      const token = await verifiedPhoneToken(app, strangerPhone, 'FIND_ID');
+      for (let lookup = 1; lookup <= 5; lookup += 1) {
+        await findEmail(strangerPhone).expect(404);
+      }
 
-      const response = await findId(strangerPhone, token).expect(404);
-      expect(response.body.message).toBe('No account uses this phone');
+      const sixth = await findEmail(strangerPhone).expect(429);
+      expect((sixth.body as MessageBody).message).toBe(
+        'Too many lookups for this phone today',
+      );
     });
 
-    it('a RESET_PASSWORD token cannot be used to find the ID', async () => {
-      const token = await verifiedPhoneToken(app, ownerPhone, 'RESET_PASSWORD');
-
-      await findId(ownerPhone, token).expect(400);
+    it('find-id is gone', async () => {
+      await request(http)
+        .post('/auth/find-id')
+        .send({ phone: ownerPhone })
+        .expect(404);
     });
   });
 
@@ -154,14 +156,10 @@ describe('Account recovery (e2e)', () => {
     const adminPhone = process.env.SEED_ADMIN_PHONE!;
     const adminEmail = process.env.SEED_ADMIN_EMAIL!.trim().toLowerCase();
 
-    it('finds its ID by its phone, like every other account', async () => {
-      const token = await verifiedPhoneToken(app, adminPhone, 'FIND_ID');
+    it('finds its email hint by its phone, like every other account', async () => {
+      const response = await findEmail(adminPhone).expect(200);
 
-      const response = await findId(adminPhone, token).expect(200);
-      expect(response.body).toEqual({
-        email: maskEmail(adminEmail),
-        providers: [],
-      });
+      expect(response.body).toEqual({ emailHint: emailHint(adminEmail) });
     });
 
     it("its number can't start a signup: one live account per phone", async () => {
@@ -170,44 +168,80 @@ describe('Account recovery (e2e)', () => {
         .send({ phone: adminPhone, purpose: 'SIGNUP' })
         .expect(409);
 
-      expect((response.body as { message: string }).message).toBe(
+      expect((response.body as MessageBody).message).toBe(
         'Phone already registered',
       );
     });
   });
 
-  describe('password reset', () => {
-    it('a FIND_ID token cannot reset the password', async () => {
-      const token = await verifiedPhoneToken(app, ownerPhone, 'FIND_ID');
+  describe('password reset: an email code, no phone', () => {
+    let resetToken: string;
 
-      await resetPassword({ phoneVerificationToken: token }).expect(400);
-      await login(ownerEmail, oldPassword).expect(201); // unchanged
+    it('a reset code for an address that is no login → the same 200, nothing sent, and the same wait', async () => {
+      const stranger = 'nobody@ar.test';
+      const startReset = () =>
+        request(http)
+          .post('/auth/email/start')
+          .send({ email: stranger, purpose: 'RESET_PASSWORD' });
+
+      await startReset().expect(200);
+      // start awaited the queueing, so a sent code would have its row by now
+      expect(
+        await prisma.notification.count({
+          where: { recipientAddress: stranger },
+        }),
+      ).toBe(0);
+      expect(
+        await prisma.emailVerification.count({
+          where: {
+            email: stranger,
+            purpose: EmailVerificationPurpose.RESET_PASSWORD,
+          },
+        }),
+      ).toBe(1);
+      await startReset().expect(429); // exactly what a real login would get
     });
 
-    it('the right phone with another email is refused — and the token is spent', async () => {
-      const token = await verifiedPhoneToken(app, ownerPhone, 'RESET_PASSWORD');
-
-      const mismatch = await resetPassword({
-        email: 'someone-else@ar.test',
-        phoneVerificationToken: token,
-      }).expect(400);
-      expect(mismatch.body.message).toBe(
-        'Email and phone do not match an account',
-      );
-      await login(ownerEmail, oldPassword).expect(201); // unchanged
-
-      // the same token with the right email: already spent
-      await resetPassword({ phoneVerificationToken: token }).expect(400);
-      await login(ownerEmail, oldPassword).expect(201);
-    });
-
-    it('email + verified phone resets the password (204, no body)', async () => {
-      const token = await verifiedPhoneToken(app, ownerPhone, 'RESET_PASSWORD');
+    it('a CONTACT_EMAIL code cannot reset the password', async () => {
+      const contactToken = await emailProof(app, ownerEmail, 'CONTACT_EMAIL');
 
       const response = await resetPassword({
-        phoneVerificationToken: token,
+        emailVerificationToken: contactToken,
+      }).expect(400);
+      expect((response.body as MessageBody).message).toBe(
+        'Invalid or expired email verification',
+      );
+      await login(ownerEmail, oldPassword).expect(201); // unchanged
+    });
+
+    it('a reset code works only for its own address', async () => {
+      resetToken = await emailProof(app, ownerEmail, 'RESET_PASSWORD');
+
+      await resetPassword({
+        email: 'someone-else@ar.test',
+        emailVerificationToken: resetToken,
+      }).expect(400);
+      await login(ownerEmail, oldPassword).expect(201); // unchanged
+    });
+
+    it('a too-short new password is rejected by validation (400)', async () => {
+      await resetPassword({
+        emailVerificationToken: resetToken,
+        newPassword: 'short',
+      }).expect(400);
+      await login(ownerEmail, oldPassword).expect(201); // unchanged
+    });
+
+    it('the email and its RESET_PASSWORD code reset the password (204, no body)', async () => {
+      const response = await resetPassword({
+        emailVerificationToken: resetToken,
       }).expect(204);
+
       expect(response.body).toEqual({});
+    });
+
+    it('the code is single-use', async () => {
+      await resetPassword({ emailVerificationToken: resetToken }).expect(400);
     });
 
     it('the old password stops working; the new one works', async () => {
@@ -234,16 +268,11 @@ describe('Account recovery (e2e)', () => {
       );
       expect(notification.subject).toBe('[Inventra] 비밀번호가 변경되었습니다');
 
-      // the inbox also holds the sign-up's email code: look for this one
+      // the inbox also holds the codes and the lookup alert: look for this one
       const changed = await waitFor(async () => {
-        const response = await fetch(
-          `${mailpitApi}/search?query=${encodeURIComponent(`to:${ownerEmail}`)}`,
-        );
-        const body = (await response.json()) as {
-          messages: { Subject: string }[];
-        };
+        const messages = await inbox(ownerEmail);
         return (
-          body.messages.find(
+          messages.find(
             (message) =>
               message.Subject === '[Inventra] 비밀번호가 변경되었습니다',
           ) ?? null
@@ -260,16 +289,6 @@ describe('Account recovery (e2e)', () => {
         },
       });
       expect(sent).toBe(1); // the refused attempts sent nothing
-    });
-
-    it('a too-short new password is rejected by validation (400)', async () => {
-      const token = await verifiedPhoneToken(app, ownerPhone, 'RESET_PASSWORD');
-
-      await resetPassword({
-        phoneVerificationToken: token,
-        newPassword: 'short',
-      }).expect(400);
-      await login(ownerEmail, newPassword).expect(201); // unchanged
     });
   });
 });

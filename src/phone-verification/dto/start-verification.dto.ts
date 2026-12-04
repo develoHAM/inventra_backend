@@ -1,5 +1,5 @@
 import { Transform } from 'class-transformer';
-import { IsEnum, Matches } from 'class-validator';
+import { IsIn, Matches } from 'class-validator';
 import { PhoneVerificationPurpose } from '../../generated/prisma/enums';
 import { KOREAN_MOBILE_PATTERN, normalizePhone } from '../phone';
 
@@ -10,6 +10,11 @@ export class StartVerificationDto {
   })
   phone!: string;
 
-  @IsEnum(PhoneVerificationPurpose)
+  // What a phone proof is still taken for. FIND_ID and RESET_PASSWORD stay in
+  // the enum but are refused: find-email needs no proof, resets prove the email.
+  @IsIn([
+    PhoneVerificationPurpose.SIGNUP,
+    PhoneVerificationPurpose.DELETE_ACCOUNT,
+  ])
   purpose!: PhoneVerificationPurpose;
 }

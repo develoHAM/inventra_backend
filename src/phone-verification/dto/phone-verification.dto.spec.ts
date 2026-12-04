@@ -46,7 +46,7 @@ describe('StartVerificationDto', () => {
     expect(failedFields).toEqual(['phone']);
   });
 
-  it.each(['SIGNUP', 'FIND_ID', 'RESET_PASSWORD'])(
+  it.each(['SIGNUP', 'DELETE_ACCOUNT'])(
     'accepts purpose %s',
     async (purpose) => {
       const { failedFields } = await check(StartVerificationDto, {
@@ -55,6 +55,18 @@ describe('StartVerificationDto', () => {
       });
 
       expect(failedFields).toEqual([]);
+    },
+  );
+
+  it.each(['FIND_ID', 'RESET_PASSWORD'])(
+    'refuses %s: find-email needs no proof and resets prove the email',
+    async (purpose) => {
+      const { failedFields } = await check(StartVerificationDto, {
+        phone: '01012345678',
+        purpose: purpose,
+      });
+
+      expect(failedFields).toEqual(['purpose']);
     },
   );
 

@@ -1,78 +1,91 @@
 import {
   BadRequestException,
+  HttpException,
+  HttpStatus,
   Injectable,
   NotFoundException,
 } from '@nestjs/common';
 import { PrismaService } from '../prisma/prisma.service';
-import { PhoneVerificationService } from '../phone-verification/phone-verification.service';
-import { PhoneVerificationPurpose } from '../generated/prisma/enums';
-import { maskEmail } from './mask-email';
+import { EmailVerificationService } from '../email-verification/email-verification.service';
+import { EmailVerificationPurpose } from '../generated/prisma/enums';
+import { emailHint } from './mask-email';
 import {
+  AccountEmailLookedUpEvent,
   AccountPasswordResetEvent,
   NotificationEvent,
 } from '../notifications/notification-events';
 import { EventEmitter2 } from '@nestjs/event-emitter';
 import { PasswordService } from './password.service';
 
+/** Find-email lookups one number may make per rolling 24 hours. */
+const DAILY_EMAIL_LOOKUP_LIMIT = 5;
+
 @Injectable()
 export class AccountRecoveryService {
   constructor(
     private readonly prisma: PrismaService,
-    private readonly phoneVerification: PhoneVerificationService,
+    private readonly emailVerification: EmailVerificationService,
     private readonly passwordService: PasswordService,
     private readonly eventEmitter: EventEmitter2,
   ) {}
 
   /**
-   * How the account on a verified phone signs in: its password-login email
-   * (masked; null if it has none) and the providers it can use. A user who
-   * signed up with Kakao learns "Kakao", not a dead end.
+   * POST /auth/find-email: the number on the account, no proof (the old
+   * number may be gone). The answer is a hint of the password-login email,
+   * or null for an account that has none (its providers are not named). The
+   * real owner is alerted at that address. Five lookups per number a day.
    */
-  async findId(
-    phone: string,
-    token: string,
-  ): Promise<{ email: string | null; providers: string[] }> {
-    // Spend the token first; "no account" still commits, so every lookup
-    // costs a fresh phone verification.
-    const account = await this.prisma.$transaction(async (transaction) => {
-      await this.phoneVerification.consume(transaction, {
-        token: token,
-        phone: phone,
-        purpose: PhoneVerificationPurpose.FIND_ID,
-      });
-      // the phone and the login methods belong to the account (the sign-in)
-      return transaction.account.findFirst({
-        where: { phone: phone, deletedAt: null },
-        select: {
-          loginMethods: {
-            select: { method: true, email: true },
-            orderBy: { createdAt: 'asc' },
-          },
-        },
-      });
-    });
+  async findEmail(phone: string): Promise<{ emailHint: string | null }> {
+    const now = Date.now();
 
+    // Count, then record, BEFORE the lookup: a number nobody has counts too,
+    // or a script could try unknown numbers forever. (Two requests at the
+    // same instant may go one over, as with OCTOMO's cap: a brake, not a lock.)
+    const lookupsToday = await this.prisma.emailLookup.count({
+      where: {
+        phone: phone,
+        createdAt: { gte: new Date(now - 24 * 60 * 60 * 1000) },
+      },
+    });
+    if (lookupsToday >= DAILY_EMAIL_LOOKUP_LIMIT) {
+      throw new HttpException(
+        'Too many lookups for this phone today',
+        HttpStatus.TOO_MANY_REQUESTS,
+      );
+    }
+    await this.prisma.emailLookup.create({ data: { phone: phone } });
+
+    const account = await this.prisma.account.findFirst({
+      where: { phone: phone, deletedAt: null },
+      select: {
+        id: true,
+        loginMethods: {
+          where: { method: 'local' },
+          select: { email: true },
+        },
+      },
+    });
     if (!account) {
       throw new NotFoundException('No account uses this phone');
     }
-    const passwordLogin = account.loginMethods.find(
-      (loginMethod) => loginMethod.method === 'local',
-    );
-    return {
-      email: passwordLogin?.email ? maskEmail(passwordLogin.email) : null,
-      providers: account.loginMethods
-        .filter((loginMethod) => loginMethod.method !== 'local')
-        .map((loginMethod) => loginMethod.method),
-    };
+
+    const email = account.loginMethods[0]?.email ?? null;
+    if (email === null) {
+      return { emailHint: null }; // social only: they recover through their provider
+    }
+
+    const event: AccountEmailLookedUpEvent = { accountId: account.id };
+    this.eventEmitter.emit(NotificationEvent.ACCOUNT_EMAIL_LOOKED_UP, event);
+    return { emailHint: emailHint(email) };
   }
 
   /**
-   * Set a new password for the account that owns BOTH the email and the
-   * verified phone; every session is logged out and the owner is emailed.
+   * POST /auth/reset-password: a new password for the proven password login
+   * with this email, proven again by a RESET_PASSWORD code. Every session is
+   * logged out and the owner is emailed.
    */
   async resetPassword(input: {
     email: string;
-    phone: string;
     token: string;
     newPassword: string;
   }): Promise<void> {
@@ -80,23 +93,25 @@ export class AccountRecoveryService {
     const passwordHash = await this.passwordService.hash(input.newPassword);
 
     const accountId = await this.prisma.$transaction(async (transaction) => {
-      await this.phoneVerification.consume(transaction, {
+      await this.emailVerification.consume(transaction, {
         token: input.token,
-        phone: input.phone,
-        purpose: PhoneVerificationPurpose.RESET_PASSWORD,
+        email: input.email,
+        purpose: EmailVerificationPurpose.RESET_PASSWORD,
       });
 
-      // Both factors must point at the same account.
+      // Only a PROVEN address may take over a password: an unproven one
+      // might be a typo that belongs to someone else.
       const loginMethod = await transaction.accountLoginMethod.findFirst({
         where: {
           method: 'local',
           email: input.email,
-          account: { phone: input.phone, deletedAt: null },
+          emailVerified: true,
+          account: { deletedAt: null },
         },
         select: { id: true, accountId: true },
       });
       if (!loginMethod) {
-        return null; // commit: the token stays spent
+        return null; // commit: the proof stays spent, so every try costs a code
       }
 
       await transaction.accountLoginMethod.update({
@@ -114,7 +129,8 @@ export class AccountRecoveryService {
     });
 
     if (!accountId) {
-      throw new BadRequestException('Email and phone do not match an account');
+      // the same words as a bad proof: nothing tells the two apart
+      throw new BadRequestException('Invalid or expired email verification');
     }
 
     const event: AccountPasswordResetEvent = { accountId: accountId };

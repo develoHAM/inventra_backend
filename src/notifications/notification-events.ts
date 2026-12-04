@@ -15,6 +15,7 @@ export const NotificationEvent = {
   AUDIT_APPLIED: 'audit.applied',
   STOCK_BELOW_TARGET: 'stock.belowTarget',
   ACCOUNT_PASSWORD_RESET: 'account.passwordReset',
+  ACCOUNT_EMAIL_LOOKED_UP: 'account.emailLookedUp',
 } as const;
 
 export interface CompanyApprovedEvent {
@@ -98,6 +99,11 @@ export interface MemberDeclinedEvent {
 
 /** About the sign-in itself, not a company: notified to the account. */
 export interface AccountPasswordResetEvent {
+  accountId: string;
+}
+
+/** Someone typed this account's number into find-email: alert its password-login inbox. */
+export interface AccountEmailLookedUpEvent {
   accountId: string;
 }
 
