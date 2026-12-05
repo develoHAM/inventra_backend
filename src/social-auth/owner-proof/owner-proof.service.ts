@@ -1,0 +1,66 @@
+import { BadRequestException, Injectable } from '@nestjs/common';
+import { PrismaService } from '../../prisma/prisma.service';
+import { PasswordService } from '../../auth/password.service';
+import { SocialAuthService } from '../social-auth.service';
+import type { OwnerProof } from './owner-proof.dto';
+
+/**
+ * "Prove it's you": a session shows the device signed in once, not that its
+ * owner is here now. Before changing how the account signs in (or its
+ * phone), ask again: its password, or a fresh sign-in with one of ITS OWN
+ * social logins.
+ *
+ * Call it outside any transaction: argon2 is slow on purpose, and a social
+ * proof is a network call to the provider.
+ */
+@Injectable()
+export class OwnerProofService {
+  constructor(
+    private readonly prisma: PrismaService,
+    private readonly passwords: PasswordService,
+    private readonly socialAuth: SocialAuthService,
+  ) {}
+
+  /** Resolves when the proof holds; otherwise a 400 (or the provider's 401/503). */
+  async prove(accountId: string, proof: OwnerProof): Promise<void> {
+    if (proof.type === 'password') {
+      const passwordLogin = await this.prisma.accountLoginMethod.findUnique({
+        where: { accountId_method: { accountId: accountId, method: 'local' } },
+        select: { passwordHash: true },
+      });
+      if (!passwordLogin?.passwordHash) {
+        throw new BadRequestException(
+          'This account has no password; use one of its social logins',
+        );
+      }
+      if (
+        !(await this.passwords.verify(
+          passwordLogin.passwordHash,
+          proof.password,
+        ))
+      ) {
+        throw new BadRequestException('Password is incorrect');
+      }
+      return;
+    }
+
+    // who the provider says this is (spends the proof's nonce; 401 if the
+    // provider doesn't vouch for the credential)…
+    const identity = await this.socialAuth.identify(proof);
+    // …and it must be a login this account ALREADY has: never the one being
+    // linked, never someone else's
+    const ownLogin = await this.prisma.accountLoginMethod.findFirst({
+      where: {
+        accountId: accountId,
+        method: identity.provider,
+        providerUserId: identity.providerUserId,
+      },
+      select: { id: true },
+    });
+    if (!ownLogin) {
+      throw new BadRequestException(
+        "This sign-in doesn't belong to this account",
+      );
+    }
+  }
+}

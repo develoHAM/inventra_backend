@@ -13,6 +13,7 @@ import { EmailVerificationModule } from '../email-verification/email-verificatio
 import { LoginMethodsController } from './login-methods/login-methods.controller';
 import { LoginMethodsService } from './login-methods/login-methods.service';
 import { ProviderDisconnectService } from './provider-disconnect.service';
+import { OwnerProofService } from './owner-proof/owner-proof.service';
 import { AppleVerifier } from './verifiers/apple.verifier';
 import { FacebookVerifier } from './verifiers/facebook.verifier';
 import { FakeSocialVerifier } from './verifiers/fake.verifier';
@@ -81,6 +82,7 @@ export function buildSocialVerifiers(
     SocialAuthService,
     LoginMethodsService,
     ProviderDisconnectService,
+    OwnerProofService,
     SocialNonceService,
     FakeSocialVerifier,
     {
@@ -89,7 +91,11 @@ export function buildSocialVerifiers(
       useFactory: buildSocialVerifiers,
     },
   ],
-  // account deletion disconnects every social login, as unlink does one
-  exports: [ProviderDisconnectService],
+  exports: [
+    // account deletion disconnects every social login, as unlink does one
+    ProviderDisconnectService,
+    // the phone change asks for the same "prove it's you" as the login methods
+    OwnerProofService,
+  ],
 })
 export class SocialAuthModule {}

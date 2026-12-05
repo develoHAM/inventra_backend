@@ -81,12 +81,20 @@ describe('Leaving (e2e)', () => {
       .set(...auth(access))
       .send({ phoneVerificationToken: phoneVerificationToken });
 
-  /** Link a Kakao identity the fake verifier vouches for (no nonce needed). */
+  /**
+   * Link a Kakao identity the fake verifier vouches for (no nonce needed),
+   * proven with the account's password (everyone here signs up with
+   * password123).
+   */
   const linkKakao = (access: string, credentialToken: string) =>
     request(http)
       .post('/accounts/me/login-methods')
       .set(...auth(access))
-      .send({ provider: 'kakao', credential: { token: credentialToken } });
+      .send({
+        provider: 'kakao',
+        credential: { token: credentialToken },
+        proof: { type: 'password', password: 'password123' },
+      });
 
   /** A Kakao identity the fake verifier will vouch for, behind `credentialToken`. */
   const vouchForKakao = (credentialToken: string, providerUserId: string) =>
@@ -1203,8 +1211,9 @@ describe('Leaving (e2e)', () => {
       ]);
 
       expect(deleted.status).toBe(204);
-      // linked first (then deleted with the rest), or refused as deleted
-      expect([201, 401]).toContain(linked.status);
+      // linked first (then deleted with the rest), refused as deleted, or
+      // its proof found the password login already deleted (400)
+      expect([201, 400, 401]).toContain(linked.status);
       expect(
         await prisma.accountLoginMethod.count({
           where: { accountId: yoonAccountId },

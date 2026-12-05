@@ -14,8 +14,10 @@ import { encryptToken } from '../../common/token-cipher';
 import { EmailVerificationService } from '../../email-verification/email-verification.service';
 import { SocialAuthService } from '../social-auth.service';
 import { ProviderDisconnectService } from '../provider-disconnect.service';
-import type { SocialSignInDto } from '../dto/social-sign-in.dto';
+import { OwnerProofService } from '../owner-proof/owner-proof.service';
+import type { LinkProviderDto } from './dto/link-provider.dto';
 import type { LinkPasswordDto } from './dto/link-password.dto';
+import type { UnlinkLoginMethodDto } from './dto/unlink-login-method.dto';
 import type { SocialIdentity } from '../verifiers/social-identity-verifier';
 import { EmailVerificationPurpose } from '../../generated/prisma/enums';
 
@@ -47,6 +49,7 @@ export class LoginMethodsService {
     private readonly disconnect: ProviderDisconnectService,
     private readonly passwords: PasswordService,
     private readonly emailVerification: EmailVerificationService,
+    private readonly ownerProof: OwnerProofService,
     config: ConfigService<Env, true>,
   ) {
     this.encryptionKey = config.get('LOGIN_TOKEN_ENCRYPTION_KEY', {
@@ -64,17 +67,21 @@ export class LoginMethodsService {
   }
 
   /**
-   * Link a provider, proven the same way as social sign-in. A conditional
-   * insert (ON CONFLICT DO NOTHING) covers both rules at once: the identity
-   * is linked to nobody else, and this account has no other login for that
-   * provider. Nothing inserted → 409, with the reason read afterwards.
+   * Link a provider, proven the same way as social sign-in, after "prove
+   * it's you". A conditional insert (ON CONFLICT DO NOTHING) covers both
+   * rules at once: the identity is linked to nobody else, and this account
+   * has no other login for that provider. Nothing inserted → 409, with the
+   * reason read afterwards.
    */
   async linkProvider(
     accountId: string,
-    body: SocialSignInDto,
+    dto: LinkProviderDto,
   ): Promise<LoginMethodSummary> {
+    // the owner first: until then, the new provider isn't even asked
+    await this.ownerProof.prove(accountId, dto.proof);
+
     // a network call to the provider: outside the transaction, so no lock waits on it
-    const identity = await this.socialAuth.identify(body);
+    const identity = await this.socialAuth.identify(dto);
 
     return this.prisma.$transaction(async (transaction) => {
       // The account lock, on a live account only. An account deletion
@@ -149,6 +156,9 @@ export class LoginMethodsService {
     accountId: string,
     dto: LinkPasswordDto,
   ): Promise<LoginMethodSummary> {
+    // the owner first, before anything is read, hashed or spent
+    await this.ownerProof.prove(accountId, dto.proof);
+
     const [ownPasswordLogin, emailInUse] = await Promise.all([
       this.prisma.accountLoginMethod.findUnique({
         where: { accountId_method: { accountId: accountId, method: 'local' } },
@@ -227,11 +237,19 @@ export class LoginMethodsService {
   }
 
   /**
-   * Remove one of the account's login methods, never the last one. Then ask the
-   * provider to forget us too, best-effort: a provider outage must not keep
-   * the login linked here.
+   * Remove one of the account's login methods, never the last one, after
+   * "prove it's you" (with any of its logins, this one included). Then ask
+   * the provider to forget us too, best-effort: a provider outage must not
+   * keep the login linked here.
    */
-  async unlink(accountId: string, loginMethodId: string): Promise<void> {
+  async unlink(
+    accountId: string,
+    loginMethodId: string,
+    dto: UnlinkLoginMethodDto,
+  ): Promise<void> {
+    // outside the transaction: argon2 or a provider call must not hold the lock
+    await this.ownerProof.prove(accountId, dto.proof);
+
     const removed = await this.prisma.$transaction(async (transaction) => {
       // A write to the account's row takes its lock: two unlinks for the same
       // account now run one after the other, so both can't see "one other

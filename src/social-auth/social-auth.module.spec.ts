@@ -16,6 +16,8 @@ import { SocialAuthController } from './social-auth.controller';
 import { SocialAuthModule, buildSocialVerifiers } from './social-auth.module';
 import { SocialAuthService } from './social-auth.service';
 import { LoginMethodsService } from './login-methods/login-methods.service';
+import { OwnerProofService } from './owner-proof/owner-proof.service';
+import { MODULE_METADATA } from '@nestjs/common/constants';
 import { AppleVerifier } from './verifiers/apple.verifier';
 import { FacebookVerifier } from './verifiers/facebook.verifier';
 import { FakeSocialVerifier } from './verifiers/fake.verifier';
@@ -202,6 +204,17 @@ describe('SocialAuthModule wiring', () => {
     expect(moduleRef.get(LoginMethodsService)).toBeInstanceOf(
       LoginMethodsService,
     );
+    // …and "prove it's you", which the login methods ask first
+    expect(moduleRef.get(OwnerProofService)).toBeInstanceOf(OwnerProofService);
     await moduleRef.close();
+  });
+
+  it('exports OwnerProofService, so another module (the phone change) can ask for the same proof', () => {
+    const exported = (Reflect.getMetadata(
+      MODULE_METADATA.EXPORTS,
+      SocialAuthModule,
+    ) ?? []) as unknown[];
+
+    expect(exported).toContain(OwnerProofService);
   });
 });

@@ -8,6 +8,7 @@ import {
 import { LoginMethodsService } from './login-methods.service';
 import { decryptToken, encryptToken } from '../../common/token-cipher';
 import type { SocialIdentity } from '../verifiers/social-identity-verifier';
+import type { OwnerProofService } from '../owner-proof/owner-proof.service';
 
 /** "Some Date": the moment a row was stamped isn't what these tests check. */
 const ANY_DATE: unknown = expect.any(Date);
@@ -36,8 +37,12 @@ describe('LoginMethodsService', () => {
   let disconnect: { disconnectQuietly: jest.Mock };
   let passwords: { hash: jest.Mock };
   let emailVerification: { consume: jest.Mock };
+  let ownerProof: { prove: jest.Mock };
 
   const encryptionKey = Buffer.alloc(32, 7).toString('base64');
+  // "prove it's you": the account's own password (checked by OwnerProofService)
+  const proof = { type: 'password' as const, password: 'current-password' };
+  const wrongProof = new BadRequestException('Password is incorrect');
   const googleIdentity: SocialIdentity = {
     provider: 'google',
     providerUserId: '109876543210',
@@ -49,11 +54,13 @@ describe('LoginMethodsService', () => {
   const linkBody = {
     provider: 'google' as const,
     credential: { idToken: 'g' },
+    proof: proof,
   };
   const linkPasswordDto = {
     email: 'owner@example.com',
     password: 'brand-new-password',
     emailVerificationToken: 'raw-email-token',
+    proof: proof,
   };
 
   beforeEach(() => {
@@ -85,6 +92,7 @@ describe('LoginMethodsService', () => {
     disconnect = { disconnectQuietly: jest.fn().mockResolvedValue(undefined) };
     passwords = { hash: jest.fn().mockResolvedValue('hashed-pw') };
     emailVerification = { consume: jest.fn().mockResolvedValue(undefined) };
+    ownerProof = { prove: jest.fn().mockResolvedValue(undefined) };
     const config = { get: jest.fn().mockReturnValue(encryptionKey) };
     service = new LoginMethodsService(
       prisma as any,
@@ -92,6 +100,7 @@ describe('LoginMethodsService', () => {
       disconnect as any,
       passwords as any,
       emailVerification as any,
+      ownerProof as unknown as OwnerProofService,
       config as any,
     );
   });
@@ -130,6 +139,25 @@ describe('LoginMethodsService', () => {
       await service.linkProvider('account-1', linkBody);
 
       expect(socialAuth.identify).toHaveBeenCalledWith(linkBody);
+    });
+
+    it("first proves it's the owner, before the new provider is asked", async () => {
+      await service.linkProvider('account-1', linkBody);
+
+      expect(ownerProof.prove).toHaveBeenCalledWith('account-1', proof);
+      expect(ownerProof.prove.mock.invocationCallOrder[0]).toBeLessThan(
+        socialAuth.identify.mock.invocationCallOrder[0],
+      );
+    });
+
+    it('a failed proof → its 400: the new provider never asked, no transaction', async () => {
+      ownerProof.prove.mockRejectedValue(wrongProof);
+
+      await expect(service.linkProvider('account-1', linkBody)).rejects.toThrow(
+        wrongProof,
+      );
+      expect(socialAuth.identify).not.toHaveBeenCalled();
+      expect(prisma.$transaction).not.toHaveBeenCalled();
     });
 
     it("proves it BEFORE the transaction: a provider's network call never holds the account lock", async () => {
@@ -257,6 +285,31 @@ describe('LoginMethodsService', () => {
   });
 
   describe('linkPassword', () => {
+    it("first proves it's the owner, before any read", async () => {
+      await service.linkPassword('account-1', linkPasswordDto);
+
+      expect(ownerProof.prove).toHaveBeenCalledWith('account-1', proof);
+      const proved = ownerProof.prove.mock.invocationCallOrder[0];
+      expect(proved).toBeLessThan(
+        prisma.accountLoginMethod.findUnique.mock.invocationCallOrder[0],
+      );
+      expect(proved).toBeLessThan(
+        prisma.accountLoginMethod.findFirst.mock.invocationCallOrder[0],
+      );
+    });
+
+    it('a failed proof → its 400: nothing read, hashed or spent', async () => {
+      ownerProof.prove.mockRejectedValue(wrongProof);
+
+      await expect(
+        service.linkPassword('account-1', linkPasswordDto),
+      ).rejects.toThrow(wrongProof);
+      expect(prisma.accountLoginMethod.findUnique).not.toHaveBeenCalled();
+      expect(prisma.accountLoginMethod.findFirst).not.toHaveBeenCalled();
+      expect(passwords.hash).not.toHaveBeenCalled();
+      expect(prisma.$transaction).not.toHaveBeenCalled();
+    });
+
     it('hashes BEFORE the transaction, then spends the email proof and inserts, together', async () => {
       await expect(
         service.linkPassword('account-1', linkPasswordDto),
@@ -398,12 +451,34 @@ describe('LoginMethodsService', () => {
       refreshToken: encryptToken('1//google-refresh', encryptionKey),
     };
 
+    const unlinkDto = { proof: proof };
+
     beforeEach(() => {
       tx.accountLoginMethod.findFirst.mockResolvedValue(googleLogin);
     });
 
+    it("first proves it's the owner, before the transaction", async () => {
+      await service.unlink('account-1', 'lm-google', unlinkDto);
+
+      expect(ownerProof.prove).toHaveBeenCalledWith('account-1', proof);
+      expect(ownerProof.prove.mock.invocationCallOrder[0]).toBeLessThan(
+        prisma.$transaction.mock.invocationCallOrder[0],
+      );
+    });
+
+    it('a failed proof → its 400: nothing locked, deleted or disconnected', async () => {
+      ownerProof.prove.mockRejectedValue(wrongProof);
+
+      await expect(
+        service.unlink('account-1', 'lm-google', unlinkDto),
+      ).rejects.toThrow(wrongProof);
+      expect(prisma.$transaction).not.toHaveBeenCalled();
+      expect(tx.accountLoginMethod.delete).not.toHaveBeenCalled();
+      expect(disconnect.disconnectQuietly).not.toHaveBeenCalled();
+    });
+
     it("locks the account's row FIRST, so two unlinks can't both remove the last two logins", async () => {
-      await service.unlink('account-1', 'lm-google');
+      await service.unlink('account-1', 'lm-google', unlinkDto);
 
       expect(tx.account.updateMany).toHaveBeenCalledWith({
         where: { id: 'account-1' },
@@ -415,7 +490,7 @@ describe('LoginMethodsService', () => {
     });
 
     it('deletes only the caller’s own login', async () => {
-      await service.unlink('account-1', 'lm-google');
+      await service.unlink('account-1', 'lm-google', unlinkDto);
 
       expect(tx.accountLoginMethod.findFirst).toHaveBeenCalledWith({
         where: { id: 'lm-google', accountId: 'account-1' },
@@ -428,9 +503,9 @@ describe('LoginMethodsService', () => {
     it('not theirs, or no such login → 404, nothing deleted', async () => {
       tx.accountLoginMethod.findFirst.mockResolvedValue(null);
 
-      await expect(service.unlink('account-1', 'lm-google')).rejects.toThrow(
-        new NotFoundException('Login method not found'),
-      );
+      await expect(
+        service.unlink('account-1', 'lm-google', unlinkDto),
+      ).rejects.toThrow(new NotFoundException('Login method not found'));
       expect(tx.accountLoginMethod.delete).not.toHaveBeenCalled();
       expect(disconnect.disconnectQuietly).not.toHaveBeenCalled();
     });
@@ -438,7 +513,9 @@ describe('LoginMethodsService', () => {
     it('the last login → 409, nothing deleted', async () => {
       tx.accountLoginMethod.count.mockResolvedValue(1);
 
-      await expect(service.unlink('account-1', 'lm-google')).rejects.toThrow(
+      await expect(
+        service.unlink('account-1', 'lm-google', unlinkDto),
+      ).rejects.toThrow(
         new ConflictException('An account needs at least one way to sign in'),
       );
       expect(tx.accountLoginMethod.delete).not.toHaveBeenCalled();
@@ -447,7 +524,7 @@ describe('LoginMethodsService', () => {
 
     it('then, after the commit, hands the removed row to disconnectQuietly (it decrypts, calls, and logs a failure)', async () => {
       await expect(
-        service.unlink('account-1', 'lm-google'),
+        service.unlink('account-1', 'lm-google', unlinkDto),
       ).resolves.toBeUndefined();
 
       // the row as stored, token still encrypted: decrypting is the disconnect's job

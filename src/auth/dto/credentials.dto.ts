@@ -14,7 +14,7 @@ import {
 import { normalizeEmail } from '../../common/email';
 
 /** The tag may arrive in any case ('Social'); it is kept lowercase. */
-const LowercaseTag = () =>
+export const LowercaseTag = () =>
   Transform(({ value }: { value: unknown }) =>
     typeof value === 'string' ? value.toLowerCase() : value,
   );

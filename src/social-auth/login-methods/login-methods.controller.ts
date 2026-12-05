@@ -12,8 +12,9 @@ import {
 import { CurrentAccount } from '../../auth/decorators/current-account.decorator';
 import { AccountRoute } from '../../auth/decorators/account-route.decorator';
 import type { AuthAccount } from '../../auth/types/auth-account';
-import { SocialSignInDto } from '../dto/social-sign-in.dto';
+import { LinkProviderDto } from './dto/link-provider.dto';
 import { LinkPasswordDto } from './dto/link-password.dto';
+import { UnlinkLoginMethodDto } from './dto/unlink-login-method.dto';
 import { LoginMethodsService } from './login-methods.service';
 
 /**
@@ -30,13 +31,13 @@ export class LoginMethodsController {
     return this.loginMethods.list(account.accountId);
   }
 
-  // Same body as social sign-in: { provider, credential, nonce? }
+  // Social sign-in's body plus the proof: { provider, credential, nonce?, proof }
   @Post()
   linkProvider(
     @CurrentAccount() account: AuthAccount,
-    @Body() body: SocialSignInDto,
+    @Body() dto: LinkProviderDto,
   ) {
-    return this.loginMethods.linkProvider(account.accountId, body);
+    return this.loginMethods.linkProvider(account.accountId, dto);
   }
 
   @Post('local')
@@ -52,7 +53,8 @@ export class LoginMethodsController {
   unlink(
     @CurrentAccount() account: AuthAccount,
     @Param('id', ParseUUIDPipe) loginMethodId: string,
+    @Body() dto: UnlinkLoginMethodDto, // a DELETE with a body: { proof }
   ) {
-    return this.loginMethods.unlink(account.accountId, loginMethodId);
+    return this.loginMethods.unlink(account.accountId, loginMethodId, dto);
   }
 }

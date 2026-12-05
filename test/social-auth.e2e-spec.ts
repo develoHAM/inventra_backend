@@ -52,6 +52,17 @@ describe('Social login (e2e)', () => {
   const newNonce = async (): Promise<string> =>
     (await request(http).post('/auth/social/nonce').expect(200)).body.nonce;
 
+  /** "Prove it's you" with a fresh sign-in of the account's own (or not) social login. */
+  const socialProof = async (
+    provider: SocialProvider,
+    credentialToken: string,
+  ) => ({
+    type: 'social',
+    provider: provider,
+    credential: { token: credentialToken },
+    nonce: await newNonce(), // its own nonce: a proof is a sign-in
+  });
+
   const socialLogin = (
     provider: SocialProvider,
     credentialToken: string,
@@ -483,6 +494,7 @@ describe('Social login (e2e)', () => {
           provider: 'apple',
           credential: { token: 'apple-owner' },
           nonce: await newNonce(),
+          proof: await socialProof('kakao', 'kakao-owner'), // the owner's own Kakao
         })
         .expect(201);
       expect(response.body).toEqual({
@@ -511,6 +523,7 @@ describe('Social login (e2e)', () => {
         .send({
           provider: 'apple',
           credential: { token: 'apple-member-again' },
+          proof: await socialProof('apple', 'apple-member'),
         })
         .expect(409);
       expect(response.body.message).toBe(
@@ -529,6 +542,7 @@ describe('Social login (e2e)', () => {
         .send({
           provider: 'kakao',
           credential: { token: 'kakao-owner-for-member' },
+          proof: await socialProof('apple', 'apple-member'),
         })
         .expect(409);
       expect(response.body.message).toBe(
@@ -552,6 +566,7 @@ describe('Social login (e2e)', () => {
         .send({
           provider: 'apple',
           credential: { token: 'apple-owner-second' },
+          proof: await socialProof('kakao', 'kakao-owner'),
         })
         .expect(409);
       expect(response.body.message).toBe(
@@ -568,6 +583,7 @@ describe('Social login (e2e)', () => {
           email: 'Owner-PW@Social.test',
           password: 'social-owner-password',
           emailVerificationToken: proof,
+          proof: await socialProof('kakao', 'kakao-owner'),
         })
         .expect(201);
       expect(response.body).toEqual({
@@ -613,6 +629,128 @@ describe('Social login (e2e)', () => {
       expect(response.body).toEqual({ emailHint: 'ow*****@s****.test' });
     });
 
+    describe('a session alone is not enough: no valid proof → 400, nothing changes', () => {
+      type MessageBody = { message: string | string[] };
+      const messageOf = (response: { body: unknown }) =>
+        (response.body as MessageBody).message;
+      const ownerMethods = async () => {
+        const response = await authed(ownerAccess)
+          .get('/accounts/me/login-methods')
+          .expect(200);
+        return (response.body as { method: string }[]).map(
+          (login) => login.method,
+        );
+      };
+      const wrongPassword = { type: 'password', password: 'not-the-password' };
+
+      beforeAll(() => {
+        vouchFor('facebook-owner', {
+          provider: 'facebook',
+          providerUserId: 'e2e-facebook-owner',
+        });
+      });
+
+      it('a wrong password: linking, adding a password and unlinking are each refused', async () => {
+        const apple = await prisma.accountLoginMethod.findFirstOrThrow({
+          where: {
+            account: { profiles: { some: { id: ownerProfileId } } },
+            method: 'apple',
+          },
+        });
+
+        const linked = await authed(ownerAccess)
+          .post('/accounts/me/login-methods')
+          .send({
+            provider: 'facebook',
+            credential: { token: 'facebook-owner' },
+            proof: wrongPassword,
+          })
+          .expect(400);
+        expect(messageOf(linked)).toBe('Password is incorrect');
+        // the proof is asked first: before "you already have a password" (409)
+        const added = await authed(ownerAccess)
+          .post('/accounts/me/login-methods/local')
+          .send({
+            email: 'another-pw@social.test',
+            password: 'another-password',
+            emailVerificationToken: 'never-spent',
+            proof: wrongPassword,
+          })
+          .expect(400);
+        expect(messageOf(added)).toBe('Password is incorrect');
+        const unlinked = await authed(ownerAccess)
+          .delete(`/accounts/me/login-methods/${apple.id}`)
+          .send({ proof: wrongPassword })
+          .expect(400);
+        expect(messageOf(unlinked)).toBe('Password is incorrect');
+
+        expect(await ownerMethods()).toEqual(['kakao', 'apple', 'local']);
+      });
+
+      it("another person's sign-in as the proof (the member's Apple) → 400", async () => {
+        const response = await authed(ownerAccess)
+          .post('/accounts/me/login-methods')
+          .send({
+            provider: 'facebook',
+            credential: { token: 'facebook-owner' },
+            proof: await socialProof('apple', 'apple-member'),
+          })
+          .expect(400);
+
+        expect(messageOf(response)).toBe(
+          "This sign-in doesn't belong to this account",
+        );
+        expect(await ownerMethods()).toEqual(['kakao', 'apple', 'local']);
+      });
+
+      it('proving with the very identity being linked (Review Focus 2) → 400: the proof must be a login you ALREADY have', async () => {
+        const response = await authed(ownerAccess)
+          .post('/accounts/me/login-methods')
+          .send({
+            provider: 'facebook',
+            credential: { token: 'facebook-owner' },
+            nonce: await newNonce(),
+            proof: await socialProof('facebook', 'facebook-owner'),
+          })
+          .expect(400);
+
+        expect(messageOf(response)).toBe(
+          "This sign-in doesn't belong to this account",
+        );
+        expect(await ownerMethods()).toEqual(['kakao', 'apple', 'local']);
+      });
+
+      it('a social-only account proving with a password → 400, pointed at its social logins', async () => {
+        const response = await authed(memberAccess)
+          .post('/accounts/me/login-methods/local')
+          .send({
+            email: 'member-pw@social.test',
+            password: 'member-password',
+            emailVerificationToken: 'never-spent',
+            proof: { type: 'password', password: 'any-password' },
+          })
+          .expect(400);
+
+        expect(messageOf(response)).toBe(
+          'This account has no password; use one of its social logins',
+        );
+      });
+
+      it('no proof at all → 400 (validation), before anything is looked at', async () => {
+        const response = await authed(ownerAccess)
+          .post('/accounts/me/login-methods')
+          .send({
+            provider: 'facebook',
+            credential: { token: 'facebook-owner' },
+          })
+          .expect(400);
+
+        expect(messageOf(response)).toContain(
+          'proof should not be null or undefined',
+        );
+      });
+    });
+
     it('unlinks Apple: gone from the list, and Apple is asked to forget us (with the decrypted token)', async () => {
       const apple = await prisma.accountLoginMethod.findFirstOrThrow({
         where: {
@@ -623,6 +761,7 @@ describe('Social login (e2e)', () => {
 
       await authed(ownerAccess)
         .delete(`/accounts/me/login-methods/${apple.id}`)
+        .send({ proof: await socialProof('kakao', 'kakao-owner') })
         .expect(204);
 
       const list = await authed(ownerAccess)
@@ -645,9 +784,11 @@ describe('Social login (e2e)', () => {
 
       await authed(ownerAccess)
         .delete(`/accounts/me/login-methods/${membersLogin.id}`)
+        .send({ proof: await socialProof('kakao', 'kakao-owner') })
         .expect(404);
       await authed(ownerAccess)
         .delete('/accounts/me/login-methods/not-a-uuid')
+        .send({ proof: await socialProof('kakao', 'kakao-owner') })
         .expect(400);
     });
 
@@ -658,8 +799,12 @@ describe('Social login (e2e)', () => {
           method: 'local',
         },
       });
+      // the password, proven with that same password (Review Focus 3)
       await authed(ownerAccess)
         .delete(`/accounts/me/login-methods/${local.id}`)
+        .send({
+          proof: { type: 'password', password: 'social-owner-password' },
+        })
         .expect(204);
 
       const kakao = await prisma.accountLoginMethod.findFirstOrThrow({
@@ -670,6 +815,7 @@ describe('Social login (e2e)', () => {
       });
       const response = await authed(ownerAccess)
         .delete(`/accounts/me/login-methods/${kakao.id}`)
+        .send({ proof: await socialProof('kakao', 'kakao-owner') })
         .expect(409);
       expect(response.body.message).toBe(
         'An account needs at least one way to sign in',

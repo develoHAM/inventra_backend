@@ -198,7 +198,18 @@
 - [ ] **Step 5 (human):** the e2e. Expected: all green.
 - [ ] **Step 6:** Commit and push: `feat(auth)!: find your email by phone without a proof; reset the password with an email code`.
 
-### Task 3: "Prove it's you", and the login methods require it
+### Task 3: "Prove it's you", and the login methods require it — ✅ done (unit 1576, e2e 372, measured 2026-12-05)
+
+**As built:**
+- **Each method proves first, before any read:**
+  - `linkPassword` asks for the proof before its 409 checks, so a session alone can't probe which emails are registered (`Email already registered`);
+  - `linkProvider` asks before the new provider is called, so a failed proof spends neither the new login's nonce nor a network call.
+- **`PasswordProofDto.password`** has no minimum (it's compared, not stored) and a maximum of 128 (argon2 isn't cheap).
+- **`LowercaseTag`** is exported from `credentials.dto.ts` and reused, so the proof's tag behaves exactly like sign-up's.
+- **`leaving.e2e`:**
+  - `linkKakao` proves with the account's password;
+  - the link-vs-deletion race now also accepts 400 (a deletion that commits first leaves no password login for the proof to read). Nothing is ever linked either way, which the test's counts check.
+- **Attempt limits:** there are none here, and none at `POST /auth/login` either. Guessing a password through the proof is no easier than at login. A rate limit belongs on both, as later work.
 
 **Files:**
 - Create:
