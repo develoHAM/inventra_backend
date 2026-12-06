@@ -1,0 +1,97 @@
+# Final-Review Follow-ups Implementation Plan
+
+> **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
+
+**Goal:** close the four findings the user decided after the phone-change review: a refresh can't outlive a same-instant sign-out, "email already registered" means a password login everywhere, signed-out devices hear once and then stop, and an account can't be deleted for 7 days after a password reset or a number change.
+
+**Architecture:** Task 1 changes behavior only (no schema): conditional rotation in `AuthService`, sign-up's email check, and device tokens read-then-deleted in the reset and change transactions, with their events carrying the tokens to a `notifyAccount` that can push to given tokens. Task 2 adds `accounts.deletion_locked_until` (one migration), set by reset and change and checked by `DELETE /me`, then the docs.
+
+**Tech Stack:** NestJS 11 · Prisma 7 · PostgreSQL · `@nestjs/event-emitter` · Jest + supertest · the fake push sender · Mailpit.
+
+**Spec:** `docs/superpowers/specs/2026-12-06-final-review-follow-ups-design.md`
+
+**Working mode:** native. Per task, Claude teaches the concepts, applies the tests first and then the code, and explains the diff file by file. A human runs `prisma migrate` and the e2e. Claude commits and pushes after green.
+
+## Global Constraints
+
+- **Cooldown:** 7 days, from the moment of a password reset or a number change; `deletionLockedUntil = now + 7 days`, written every time (a later change moves it later).
+- **Exact responses:**
+  - `DELETE /me` while locked → **403**, body `{ statusCode: 403, message: 'Account deletion is locked until <ISO date>: its password or phone number changed recently', deletionLockedUntil: '<ISO date>' }` (as email start's 429 carries `retryAfterSeconds`);
+  - rotation that finds the token already revoked → 401 `Invalid refresh token`.
+- **"Email already registered"** = a **password** login (`method: 'local'`) has the address, at the code start and at sign-up alike.
+- **`notifyAccount`'s `deviceTokens`:** given (even `[]`) → push to exactly those; absent → look up the account's devices as today.
+- Conditional writes plus a count; events after the commit; Prisma `select`/`where` inline; braces on every body; `{ id: id }`.
+- A human runs `prisma migrate` and the e2e.
+
+## Review Focus
+
+1. **A number change or reset on an account with no registered devices** → the alert email goes out and no push is attempted: `deviceTokens: []` must mean "nobody", not "look them up" (Task 1, a unit test on `notifyAccount`).
+2. **The device that made the number change** is among the signed-out tokens: it gets the alert, its row is gone, and `POST /devices` with the same token brings it back (Task 1, e2e).
+3. **A lock that has already passed** (`deletionLockedUntil` in the past) is no lock: `DELETE /me` proceeds (Task 2, unit).
+4. **A refused deletion during the cooldown doesn't spend the phone proof:** the same `DELETE_ACCOUNT` token works once the lock passes (Task 2, e2e).
+5. **A password sign-up with an address a social login mentions** gets 201 and makes a separate account; the social account still signs in (Task 1, e2e).
+
+---
+
+### Task 1: Sessions, devices and the one email rule (no migration)
+
+**Files:**
+- Modify:
+  - `src/auth/auth.service.ts` (`revokeSession` conditional; `isLoginEmailTaken` local only);
+  - `src/notifications/notifications.service.ts` (`notifyAccount` gains `deviceTokens?`);
+  - `src/notifications/notification-events.ts` (`signedOutDeviceTokens` on `AccountPasswordResetEvent` and `AccountPhoneChangedEvent`);
+  - `src/notifications/notifications.listener.ts` (both handlers pass the tokens);
+  - `src/auth/account-recovery.service.ts`, `src/phone-change/phone-change.service.ts` (read then delete the devices inside the transaction; the events carry them).
+- Test: the specs beside each; e2e `test/phone-change.e2e-spec.ts`, `test/account-recovery.e2e-spec.ts`, `test/social-auth.e2e-spec.ts`.
+
+**Interfaces:**
+- Produces:
+  - `NotificationsService.notifyAccount(input: { accountId: string; eventType: NotificationEventName; message: RenderedMessage; deviceTokens?: string[] }): Promise<void>`;
+  - `AccountPasswordResetEvent { accountId: string; signedOutDeviceTokens: string[] }`, `AccountPhoneChangedEvent { accountId: string; signedOutDeviceTokens: string[] }`.
+
+- [ ] **Step 1 (Claude): Write the tests.**
+  - **Rotation (`auth.service.spec`):** refresh and switch write `ROTATED` via `refreshToken.updateMany({ where: { tokenHash: 'hashed-refresh', revokedAt: null }, data: { revokedAt: ANY_DATE, revokedReason: ROTATED } })`; `{ count: 0 }` → 401 `Invalid refresh token`, no `refreshToken.create`.
+  - **Sign-up's early check:** `accountLoginMethod.findFirst` called with `{ where: { method: 'local', email: 'sam@acme.com' } }`.
+  - **`notifyAccount`:** with `deviceTokens: ['t-1', 't-2']` → two push dispatches to those tokens and no `devices.findTokens` call; with `deviceTokens: []` → no push and no lookup (Review Focus 1); without it → looks devices up as before; the email part unchanged.
+  - **Reset (`account-recovery.service.spec`) and change (`phone-change.service.spec`):** inside the transaction, after revoking the sessions, `deviceToken.findMany({ where: { accountId }, select: { token: true } })` then `deviceToken.deleteMany({ where: { accountId } })`; the event is `{ accountId, signedOutDeviceTokens: [the tokens read] }`; a refusal deletes nothing (rollback). The change's timeline gains `read devices`, `delete devices` after `revoke sessions`.
+  - **Listener:** `handleAccountPasswordReset` and `handleAccountPhoneChanged` call `notifyAccount` with `deviceTokens: event.signedOutDeviceTokens`.
+  - **E2e:**
+    - phone change: register two devices for Kim (`POST /devices`, `ANDROID`) → change → no `device_tokens` rows for the account; a `PUSH` notification for `account.phoneChanged` to each old token (SENT); `POST /devices` with this device's token → 204 and the row is back (Review Focus 2);
+    - password reset: register a device → reset → no device rows; a `PUSH` notification for `account.passwordReset` to that token;
+    - social-auth: a password sign-up with `owner@social.test` (the owner's Kakao email) → 201, and the owner's Kakao sign-in still → `LOGGED_IN` (Review Focus 5).
+- [ ] **Step 2:** Run `npx jest src/auth src/notifications src/phone-change`. Expected: FAIL (the new tests only).
+- [ ] **Step 3 (Claude): the code** to the interfaces. The devices are read and deleted with the transaction client, after the refresh tokens are revoked.
+- [ ] **Step 4:** `npm test`, `npm run build`, and lint on the changed files. Expected: PASS, 0 on added lines.
+- [ ] **Step 5 (human):** `npm run test:e2e 2>&1 | tee e2e.log`. Expected: all green.
+- [ ] **Step 6:** Commit and push: `fix(auth,notifications): rotation is a conditional write; one rule for a taken email; signed-out devices hear once, then stop`.
+
+### Task 2: The deletion cooldown, then the docs (one migration)
+
+**Files:**
+- Modify:
+  - `prisma/schema.prisma`: `Account.deletionLockedUntil DateTime? @map("deletion_locked_until") @db.Timestamptz(6)`;
+  - a new migration `<timestamp>_account_deletion_lock` (Prisma's SQL as generated: one nullable column);
+  - `src/accounts/accounts.service.ts`: `export const DELETION_LOCK_DAYS = 7;`;
+  - `src/auth/account-recovery.service.ts`, `src/phone-change/phone-change.service.ts`: set the lock inside their transactions;
+  - `src/account-deletion/account-deletion.service.ts`: check it right after the account lock;
+  - docs: `docs/superpowers/STATUS.md`, `CLAUDE.md`, the spec ("As built"), this plan.
+- Test: the three specs; e2e `test/phone-change.e2e-spec.ts` (its deletion test), `test/account-recovery.e2e-spec.ts`.
+
+**Interfaces:**
+- Consumes: Task 1's reset and change transactions.
+- Produces: `DELETION_LOCK_DAYS` (`src/accounts/accounts.service.ts`); `accounts.deletion_locked_until`.
+
+- [ ] **Step 1 (Claude): Write the tests.**
+  - **Reset:** inside the transaction, `account.update({ where: { id: 'account-1' }, data: { deletionLockedUntil: <now + 7 days> } })` (fake timers).
+  - **Change:** the phone write is `account.update({ where: { id }, data: { phone: newPhone, deletionLockedUntil: <now + 7 days> } })`.
+  - **Deletion:** the lock's `updateManyAndReturn` selects `{ phone: true, deletionLockedUntil: true }`; a lock in the future → 403 with the exact body above, and nothing after the lock runs (no proof spent, no leave, no event); a lock in the past or `null` → proceeds (Review Focus 3).
+  - **E2e:**
+    - phone change, its deletion test: right after the change, `DELETE /me` with a proof of the new number → 403, `deletionLockedUntil` about 7 days ahead; set `deletionLockedUntil` to the past in the test DB; the old number's proof → 400; **the same** new-number token from the 403 attempt → 204 (Review Focus 4); then the claim is released, as today;
+    - password reset: after the reset, the account's `deletion_locked_until` is about 7 days ahead.
+- [ ] **Step 2:** Run `npx jest src/auth src/phone-change src/account-deletion`. Expected: FAIL.
+- [ ] **Step 3 (Claude): the schema**, then `npx prisma generate`, then **the code**.
+- [ ] **Step 4 (human):** `npx prisma migrate dev --name account_deletion_lock`, then again: nothing to apply.
+- [ ] **Step 5:** `npm test`, `npm run build`, and lint on the changed files. Expected: PASS.
+- [ ] **Step 6 (human):** the e2e. Expected: all green.
+- [ ] **Step 7 (Claude): the docs**, with measured counts only: STATUS.md (this follow-up piece, the app contract "re-register the push token after `PUT /me/phone`", the latest migration, the counts), CLAUDE.md (the current state; the cooldown in the conventions), the spec ("As built"), this plan (each task ✅).
+- [ ] **Step 8:** Commit and push: `feat(account-deletion)!: no deleting an account for 7 days after a reset or a number change; docs`.
