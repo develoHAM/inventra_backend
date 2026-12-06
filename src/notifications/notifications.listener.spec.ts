@@ -354,19 +354,26 @@ describe('NotificationsListener', () => {
   });
 
   describe('account.passwordReset', () => {
-    it('notifies the ACCOUNT (its sign-in), not each company profile: a "password changed" notice', async () => {
-      await listener.handleAccountPasswordReset({ accountId: 'account-1' });
+    it('notifies the ACCOUNT (its sign-in), not each company profile: a "password changed" notice, pushed to the devices the reset signed out', async () => {
+      await listener.handleAccountPasswordReset({
+        accountId: 'account-1',
+        signedOutDeviceTokens: ['old-phone'],
+      });
 
       expect(notifications.notifyAccount).toHaveBeenCalledWith({
         accountId: 'account-1',
         eventType: NotificationEvent.ACCOUNT_PASSWORD_RESET,
         message: notificationTemplates.passwordReset(),
+        deviceTokens: ['old-phone'],
       });
       expect(notifications.notifyProfiles).not.toHaveBeenCalled();
     });
 
     it('needs no database lookup (the template has no variables)', async () => {
-      await listener.handleAccountPasswordReset({ accountId: 'account-1' });
+      await listener.handleAccountPasswordReset({
+        accountId: 'account-1',
+        signedOutDeviceTokens: [],
+      });
 
       expect(prisma.profile.findUnique).not.toHaveBeenCalled();
       expect(prisma.company.findUnique).not.toHaveBeenCalled();
@@ -394,13 +401,18 @@ describe('NotificationsListener', () => {
   });
 
   describe('account.phoneChanged', () => {
-    it('notifies the ACCOUNT (its password-login email and every device): the change alert', async () => {
-      await listener.handleAccountPhoneChanged({ accountId: 'account-1' });
+    it('notifies the ACCOUNT (its password-login email, and the devices the change signed out, one last time): the change alert', async () => {
+      await listener.handleAccountPhoneChanged({
+        accountId: 'account-1',
+        signedOutDeviceTokens: ['old-phone', 'old-tablet'],
+      });
 
       expect(notifications.notifyAccount).toHaveBeenCalledWith({
         accountId: 'account-1',
         eventType: NotificationEvent.ACCOUNT_PHONE_CHANGED,
         message: notificationTemplates.phoneChanged(),
+        // the devices the change signed out: their rows are already gone
+        deviceTokens: ['old-phone', 'old-tablet'],
       });
       expect(notifications.notifyProfiles).not.toHaveBeenCalled();
     });

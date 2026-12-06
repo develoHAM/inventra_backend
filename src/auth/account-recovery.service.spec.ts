@@ -16,6 +16,7 @@ describe('AccountRecoveryService', () => {
   let tx: {
     accountLoginMethod: { findFirst: jest.Mock; update: jest.Mock };
     refreshToken: { updateMany: jest.Mock };
+    deviceToken: { findMany: jest.Mock; deleteMany: jest.Mock };
   };
   let prisma: {
     emailLookup: { count: jest.Mock; create: jest.Mock };
@@ -40,6 +41,10 @@ describe('AccountRecoveryService', () => {
         update: jest.fn().mockResolvedValue({}),
       },
       refreshToken: { updateMany: jest.fn().mockResolvedValue({ count: 2 }) },
+      deviceToken: {
+        findMany: jest.fn().mockResolvedValue([{ token: 'old-phone' }]),
+        deleteMany: jest.fn().mockResolvedValue({ count: 1 }),
+      },
     };
     prisma = {
       emailLookup: {
@@ -228,12 +233,30 @@ describe('AccountRecoveryService', () => {
       });
     });
 
-    it('emits account.passwordReset with the account id, after the transaction commits', async () => {
+    it('signs every device out of pushes too: reads its device tokens, then deletes them, inside the transaction, after the sessions', async () => {
+      await service.resetPassword(input);
+
+      expect(tx.deviceToken.findMany).toHaveBeenCalledWith({
+        where: { accountId: 'account-1' },
+        select: { token: true },
+      });
+      expect(tx.deviceToken.deleteMany).toHaveBeenCalledWith({
+        where: { accountId: 'account-1' },
+      });
+      expect(
+        tx.refreshToken.updateMany.mock.invocationCallOrder[0],
+      ).toBeLessThan(tx.deviceToken.findMany.mock.invocationCallOrder[0]);
+      expect(tx.deviceToken.findMany.mock.invocationCallOrder[0]).toBeLessThan(
+        tx.deviceToken.deleteMany.mock.invocationCallOrder[0],
+      );
+    });
+
+    it('emits account.passwordReset with the account id and the devices it signed out (for one last push), after the commit', async () => {
       await service.resetPassword(input);
 
       expect(eventEmitter.emit).toHaveBeenCalledWith(
         NotificationEvent.ACCOUNT_PASSWORD_RESET,
-        { accountId: 'account-1' },
+        { accountId: 'account-1', signedOutDeviceTokens: ['old-phone'] },
       );
       expect(prisma.$transaction.mock.invocationCallOrder[0]).toBeLessThan(
         eventEmitter.emit.mock.invocationCallOrder[0],
@@ -252,6 +275,7 @@ describe('AccountRecoveryService', () => {
       );
       expect(tx.accountLoginMethod.update).not.toHaveBeenCalled();
       expect(tx.refreshToken.updateMany).not.toHaveBeenCalled();
+      expect(tx.deviceToken.deleteMany).not.toHaveBeenCalled();
       expect(eventEmitter.emit).not.toHaveBeenCalled();
       // committed, so the proof stays spent: every attempt costs a new code
       await expect(

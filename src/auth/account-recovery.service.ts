@@ -95,7 +95,7 @@ export class AccountRecoveryService {
     // Slow by design — do it before the transaction holds a connection.
     const passwordHash = await this.passwordService.hash(input.newPassword);
 
-    const accountId = await this.prisma.$transaction(async (transaction) => {
+    const reset = await this.prisma.$transaction(async (transaction) => {
       await this.emailVerification.consume(transaction, {
         token: input.token,
         email: input.email,
@@ -133,15 +133,31 @@ export class AccountRecoveryService {
           revokedReason: RefreshTokenRevokedReason.SIGNED_OUT,
         },
       });
-      return loginMethod.accountId;
+      // …and out of pushes: a signed-out (maybe stolen) phone must stop
+      // showing the account's notifications. Read first, so the alert can
+      // reach each of them one last time after the commit.
+      const devices = await transaction.deviceToken.findMany({
+        where: { accountId: loginMethod.accountId },
+        select: { token: true },
+      });
+      await transaction.deviceToken.deleteMany({
+        where: { accountId: loginMethod.accountId },
+      });
+      return {
+        accountId: loginMethod.accountId,
+        signedOutDeviceTokens: devices.map((device) => device.token),
+      };
     });
 
-    if (!accountId) {
+    if (!reset) {
       // the same words as a bad proof: nothing tells the two apart
       throw new BadRequestException('Invalid or expired email verification');
     }
 
-    const event: AccountPasswordResetEvent = { accountId: accountId };
+    const event: AccountPasswordResetEvent = {
+      accountId: reset.accountId,
+      signedOutDeviceTokens: reset.signedOutDeviceTokens,
+    };
     this.eventEmitter.emit(NotificationEvent.ACCOUNT_PASSWORD_RESET, event);
   }
 }

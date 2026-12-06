@@ -383,12 +383,14 @@ export class NotificationsListener {
   async handleAccountPhoneChanged(
     event: AccountPhoneChangedEvent,
   ): Promise<void> {
-    // About the sign-in, like a password reset: its password-login email and
-    // every device it has. Nobody is excluded (the owner should hear of it).
+    // About the sign-in, like a password reset: its password-login email, and
+    // the devices the change signed out (their rows are gone; this is their
+    // last push). Nobody is excluded (the owner should hear of it).
     await this.notifications.notifyAccount({
       accountId: event.accountId,
       eventType: NotificationEvent.ACCOUNT_PHONE_CHANGED,
       message: notificationTemplates.phoneChanged(),
+      deviceTokens: event.signedOutDeviceTokens,
     });
   }
 
@@ -410,12 +412,14 @@ export class NotificationsListener {
     event: AccountPasswordResetEvent,
   ): Promise<void> {
     // About the sign-in itself, not a company: the account is notified once
-    // (its password-login email, each device), not each company profile.
+    // (its password-login email, and the devices the reset signed out: their
+    // rows are gone, this is their last push), not each company profile.
     // The actor IS the recipient, so nobody is excluded.
     await this.notifications.notifyAccount({
       accountId: event.accountId,
       eventType: NotificationEvent.ACCOUNT_PASSWORD_RESET,
       message: notificationTemplates.passwordReset(),
+      deviceTokens: event.signedOutDeviceTokens,
     });
   }
 }

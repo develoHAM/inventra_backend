@@ -5,6 +5,7 @@ import request from 'supertest';
 import { AppModule } from '../src/app.module';
 import {
   EmailVerificationPurpose,
+  NotificationChannel,
   NotificationStatus,
 } from '../src/generated/prisma/enums';
 import { PrismaService } from '../src/prisma/prisma.service';
@@ -232,6 +233,17 @@ describe('Account recovery (e2e)', () => {
       await login(ownerEmail, oldPassword).expect(201); // unchanged
     });
 
+    it('(a device that gets pushes, registered before the reset)', async () => {
+      const session = (await login(ownerEmail, oldPassword).expect(201))
+        .body as { accessToken: string };
+
+      await request(http)
+        .post('/devices')
+        .set('Authorization', `Bearer ${session.accessToken}`)
+        .send({ token: 'ar-owner-phone', platform: 'ANDROID' })
+        .expect(204);
+    });
+
     it('the email and its RESET_PASSWORD code reset the password (204, no body)', async () => {
       const response = await resetPassword({
         emailVerificationToken: resetToken,
@@ -267,6 +279,22 @@ describe('Account recovery (e2e)', () => {
         .post('/auth/refresh')
         .send({ refreshToken: newRefreshToken })
         .expect(201);
+    });
+
+    it('the reset signed every device out of pushes: the row is gone, and it got the alert one last time', async () => {
+      expect(
+        await prisma.deviceToken.count({ where: { token: 'ar-owner-phone' } }),
+      ).toBe(0);
+      await waitFor(() =>
+        prisma.notification.findFirst({
+          where: {
+            eventType: NotificationEvent.ACCOUNT_PASSWORD_RESET,
+            channel: NotificationChannel.PUSH,
+            recipientAddress: 'ar-owner-phone',
+            status: NotificationStatus.SENT,
+          },
+        }),
+      );
     });
 
     it('the owner is emailed "password changed" through the queue', async () => {

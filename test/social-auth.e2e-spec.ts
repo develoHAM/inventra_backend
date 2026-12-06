@@ -10,7 +10,12 @@ import type {
   SocialProvider,
 } from '../src/social-auth/verifiers/social-identity-verifier';
 import { testPhones, verifiedPhone } from './helpers/phone';
-import { createCompany, joinCompany, switchTo } from './helpers/accounts';
+import {
+  createCompany,
+  joinCompany,
+  signUp,
+  switchTo,
+} from './helpers/accounts';
 import type { Session } from './helpers/accounts';
 
 // Emailed codes travel through the queue to Mailpit: allow polling.
@@ -820,6 +825,24 @@ describe('Social login (e2e)', () => {
       expect(response.body.message).toBe(
         'An account needs at least one way to sign in',
       );
+    });
+  });
+
+  describe("a social login's provider email doesn't reserve the address (only a password login does)", () => {
+    it("a password sign-up with the Kakao owner's email → 201, a separate account; the Kakao sign-in still works", async () => {
+      // owner@social.test is the email Kakao gave for the owner's login
+      const separate = await signUp(app, nextPhone, {
+        email: 'owner@social.test',
+        password: 'a-separate-password',
+      });
+      expect(separate.accessToken).toEqual(expect.any(String));
+
+      const kakao = await socialLogin(
+        'kakao',
+        'kakao-owner',
+        await newNonce(),
+      ).expect(200);
+      expect((kakao.body as { status: string }).status).toBe('LOGGED_IN');
     });
   });
 });

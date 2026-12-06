@@ -47,7 +47,7 @@ export class PhoneChangeService {
     // outside the transaction: argon2 or a provider call must not hold a lock
     await this.ownerProof.prove(account.accountId, dto.proof);
 
-    await this.prisma.$transaction(async (transaction) => {
+    const signedOut = await this.prisma.$transaction(async (transaction) => {
       const now = new Date();
 
       // 1. The account lock, on a live account only, reading its number in
@@ -108,11 +108,26 @@ export class PhoneChangeService {
           revokedReason: RefreshTokenRevokedReason.SIGNED_OUT,
         },
       });
+
+      // 6. …and out of pushes, this device's token included (the app
+      // registers it again with its new session). Read first, so the alert
+      // reaches each signed-out device one last time after the commit.
+      const devices = await transaction.deviceToken.findMany({
+        where: { accountId: account.accountId },
+        select: { token: true },
+      });
+      await transaction.deviceToken.deleteMany({
+        where: { accountId: account.accountId },
+      });
+      return devices.map((device) => device.token);
     });
 
     // After the commit: the alert, then this device's new session, with the
     // company it had open (if it still can be opened).
-    const event: AccountPhoneChangedEvent = { accountId: account.accountId };
+    const event: AccountPhoneChangedEvent = {
+      accountId: account.accountId,
+      signedOutDeviceTokens: signedOut,
+    };
     this.eventEmitter.emit(NotificationEvent.ACCOUNT_PHONE_CHANGED, event);
 
     const profile = await this.accounts.findProfileToOpen(

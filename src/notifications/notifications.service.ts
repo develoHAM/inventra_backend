@@ -212,14 +212,21 @@ export class NotificationsService {
   }
 
   /**
-   * Notify a person about their sign-in itself, not about a company (today:
-   * the password reset): one email to the account's password-login address,
-   * one push per device. The rows record no profile.
+   * Notify a person about their sign-in itself, not about a company (the
+   * password reset, a number change, a find-email lookup): one email to the
+   * account's password-login address, one push per device. The rows record
+   * no profile.
+   *
+   * `deviceTokens`, when given, are the devices to push to instead of the
+   * account's registered ones: a sign-out-everywhere has just deleted those
+   * rows and hands over what it read, for one last push. Given but empty
+   * means nobody (the account had no devices), not "look them up".
    */
   async notifyAccount(input: {
     accountId: string;
     eventType: NotificationEventName;
     message: RenderedMessage;
+    deviceTokens?: string[];
   }): Promise<void> {
     const channels = EVENT_CHANNELS[input.eventType];
 
@@ -240,12 +247,17 @@ export class NotificationsService {
     }
 
     if (channels.includes(NotificationChannel.PUSH)) {
-      const devices = await this.devices.findTokens([input.accountId]);
-      for (const device of devices) {
+      // ?? and not ||: only a missing list means "look them up"
+      const tokens =
+        input.deviceTokens ??
+        (await this.devices.findTokens([input.accountId])).map(
+          (device) => device.token,
+        );
+      for (const token of tokens) {
         await this.dispatch({
           eventType: input.eventType,
           channel: NotificationChannel.PUSH,
-          recipientAddress: device.token,
+          recipientAddress: token,
           subject: input.message.subject,
           body: input.message.body,
         });

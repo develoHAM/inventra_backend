@@ -360,6 +360,14 @@ describe('AuthService', () => {
         expect(phoneVerification.consume).not.toHaveBeenCalled();
       });
 
+      it("only a PASSWORD login's email counts as taken (a social login's provider email doesn't)", async () => {
+        await service.signup(passwordSignup);
+
+        expect(loginMethods().findFirst).toHaveBeenCalledWith({
+          where: { method: 'local', email: 'sam@acme.com' },
+        });
+      });
+
       it('a phone a live account already has → 409 before anything is spent', async () => {
         prisma.account.findFirst.mockResolvedValue({ id: 'account-9' });
 
@@ -548,6 +556,22 @@ describe('AuthService', () => {
     });
   });
 
+  /** The refresh-token mocks, typed (this suite's prisma is untyped). */
+  const refreshTokens = () =>
+    (
+      prisma as {
+        refreshToken: {
+          findUnique: jest.Mock;
+          updateMany: jest.Mock;
+          create: jest.Mock;
+        };
+      }
+    ).refreshToken;
+  /** The login-method mocks outside the transaction, typed the same way. */
+  const loginMethods = () =>
+    (prisma as { accountLoginMethod: { findFirst: jest.Mock } })
+      .accountLoginMethod;
+
   /** A live session of account-1, with profile-1 open; the account last chose profile-2. */
   const storedSession = (changes: Record<string, unknown> = {}) => ({
     tokenHash: 'hashed-refresh',
@@ -562,17 +586,6 @@ describe('AuthService', () => {
 
   describe('refresh (rotation + reuse detection)', () => {
     const refreshDto = { refreshToken: 'refresh-token-string' };
-    /** The refresh-token mocks, typed (this suite's prisma is untyped). */
-    const refreshTokens = () =>
-      (
-        prisma as {
-          refreshToken: {
-            findUnique: jest.Mock;
-            updateMany: jest.Mock;
-            create: jest.Mock;
-          };
-        }
-      ).refreshToken;
 
     it("finds the session by the token's hash, with the account's deletedAt and lastProfileId", async () => {
       prisma.refreshToken.findUnique.mockResolvedValue(storedSession());
@@ -599,8 +612,8 @@ describe('AuthService', () => {
       // kept: no fallback was needed, so lastProfileId was never consulted
       expect(accounts.findProfileToOpen).not.toHaveBeenCalled();
       // old token revoked, as ROTATED: if it ever comes back, it was copied
-      expect(prisma.refreshToken.update).toHaveBeenCalledWith({
-        where: { tokenHash: 'hashed-refresh' },
+      expect(refreshTokens().updateMany).toHaveBeenCalledWith({
+        where: { tokenHash: 'hashed-refresh', revokedAt: null },
         data: {
           revokedAt: ANY_DATE,
           revokedReason: RefreshTokenRevokedReason.ROTATED,
@@ -686,8 +699,18 @@ describe('AuthService', () => {
       await expect(service.refresh(refreshDto as any)).rejects.toThrow(
         new UnauthorizedException('Invalid refresh token'),
       );
-      expect(prisma.refreshToken.update).not.toHaveBeenCalled();
+      expect(refreshTokens().updateMany).not.toHaveBeenCalled();
       expect(prisma.refreshToken.create).not.toHaveBeenCalled();
+    });
+
+    it('the token was revoked between the read and the rotation (a sign-out at the same instant) → 401, no new session', async () => {
+      refreshTokens().findUnique.mockResolvedValue(storedSession());
+      refreshTokens().updateMany.mockResolvedValue({ count: 0 });
+
+      await expect(service.refresh(refreshDto)).rejects.toThrow(
+        new UnauthorizedException('Invalid refresh token'),
+      );
+      expect(refreshTokens().create).not.toHaveBeenCalled();
     });
 
     it('rejects an invalid refresh JWT with 401', async () => {
@@ -705,7 +728,7 @@ describe('AuthService', () => {
       await expect(service.refresh(refreshDto as any)).rejects.toThrow(
         UnauthorizedException,
       );
-      expect(prisma.refreshToken.update).not.toHaveBeenCalled();
+      expect(refreshTokens().updateMany).not.toHaveBeenCalled();
     });
 
     it.each([
@@ -795,8 +818,8 @@ describe('AuthService', () => {
     it('rotates the session onto the new profile: old row revoked (ROTATED), new row remembers profile-2', async () => {
       await service.switchProfile(caller, switchDto);
 
-      expect(prisma.refreshToken.update).toHaveBeenCalledWith({
-        where: { tokenHash: 'hashed-refresh' },
+      expect(refreshTokens().updateMany).toHaveBeenCalledWith({
+        where: { tokenHash: 'hashed-refresh', revokedAt: null },
         data: {
           revokedAt: ANY_DATE,
           revokedReason: RefreshTokenRevokedReason.ROTATED,
@@ -840,7 +863,7 @@ describe('AuthService', () => {
       await expect(service.switchProfile(caller, switchDto)).rejects.toThrow(
         new NotFoundException('Company profile not found'),
       );
-      expect(prisma.refreshToken.update).not.toHaveBeenCalled();
+      expect(refreshTokens().updateMany).not.toHaveBeenCalled();
       expect(prisma.account.update).not.toHaveBeenCalled();
       expect(prisma.refreshToken.create).not.toHaveBeenCalled();
     });
@@ -854,7 +877,7 @@ describe('AuthService', () => {
         new UnauthorizedException('Invalid refresh token'),
       );
       expect(accounts.findOpenableProfile).not.toHaveBeenCalled();
-      expect(prisma.refreshToken.update).not.toHaveBeenCalled();
+      expect(refreshTokens().updateMany).not.toHaveBeenCalled();
     });
 
     it('a ROTATED refresh token coming back → reuse detection: every session of the account revoked, 401', async () => {
@@ -876,6 +899,18 @@ describe('AuthService', () => {
         },
       });
       expect(prisma.refreshToken.create).not.toHaveBeenCalled();
+    });
+
+    it('the token was revoked between the read and the rotation → 401, no new session, the choice not remembered', async () => {
+      refreshTokens().updateMany.mockResolvedValue({ count: 0 });
+
+      await expect(service.switchProfile(caller, switchDto)).rejects.toThrow(
+        new UnauthorizedException('Invalid refresh token'),
+      );
+      expect(refreshTokens().create).not.toHaveBeenCalled();
+      expect(
+        (prisma as { account: { update: jest.Mock } }).account.update,
+      ).not.toHaveBeenCalled();
     });
 
     it('an invalid refresh JWT → 401, nothing looked up', async () => {

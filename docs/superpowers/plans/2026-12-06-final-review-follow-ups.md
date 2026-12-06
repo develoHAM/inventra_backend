@@ -33,7 +33,12 @@
 
 ---
 
-### Task 1: Sessions, devices and the one email rule (no migration)
+### Task 1: Sessions, devices and the one email rule (no migration) — ✅ done (unit 1626, e2e 390, measured 2026-12-06)
+
+**As built:** as planned, with no rulings needed.
+- The reset's transaction returns `{ accountId, signedOutDeviceTokens } | null`; the change's returns the token list.
+- `notifyAccount` maps the looked-up devices to plain tokens, so the given list and the lookup share one loop.
+- The e2e registers devices through `POST /devices`, which is an `@AccountRoute()`, so it works with no company open.
 
 **Files:**
 - Modify:

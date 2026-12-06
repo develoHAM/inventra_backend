@@ -675,6 +675,44 @@ describe('NotificationsService', () => {
       expect(service.dispatch).toHaveBeenCalledTimes(3); // 1 email + 2 devices
     });
 
+    it('given deviceTokens (the devices a sign-out just removed): pushes exactly those, without looking devices up', async () => {
+      await service.notifyAccount({
+        accountId: 'account-1',
+        eventType: NotificationEvent.ACCOUNT_PHONE_CHANGED,
+        message: message,
+        deviceTokens: ['old-phone', 'old-tablet'],
+      });
+      const dispatch = jest.spyOn(service, 'dispatch'); // the spy from beforeEach
+
+      expect(devices.findTokens).not.toHaveBeenCalled();
+      for (const token of ['old-phone', 'old-tablet']) {
+        expect(dispatch).toHaveBeenCalledWith({
+          eventType: NotificationEvent.ACCOUNT_PHONE_CHANGED,
+          channel: NotificationChannel.PUSH,
+          recipientAddress: token,
+          subject: 'Password changed',
+          body: 'Body',
+        });
+      }
+      expect(dispatch).toHaveBeenCalledTimes(3); // 1 email + 2 given devices
+    });
+
+    it('given an EMPTY deviceTokens: no push at all, and no lookup (the account had no devices)', async () => {
+      await service.notifyAccount({
+        accountId: 'account-1',
+        eventType: NotificationEvent.ACCOUNT_PHONE_CHANGED,
+        message: message,
+        deviceTokens: [],
+      });
+      const dispatch = jest.spyOn(service, 'dispatch'); // the spy from beforeEach
+
+      expect(devices.findTokens).not.toHaveBeenCalled();
+      expect(dispatch).toHaveBeenCalledTimes(1); // the email only
+      expect(dispatch).toHaveBeenCalledWith(
+        expect.objectContaining({ channel: NotificationChannel.EMAIL }),
+      );
+    });
+
     it('an account with no password login gets the push only', async () => {
       prisma.accountLoginMethod.findFirst.mockResolvedValue(null);
 

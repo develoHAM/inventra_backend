@@ -101,6 +101,8 @@ export interface MemberDeclinedEvent {
 /** About the sign-in itself, not a company: notified to the account. */
 export interface AccountPasswordResetEvent {
   accountId: string;
+  // the devices the reset signed out (their rows are gone): one last push
+  signedOutDeviceTokens: string[];
 }
 
 /** Someone typed this account's number into find-email: alert its password-login inbox. */
@@ -111,6 +113,8 @@ export interface AccountEmailLookedUpEvent {
 /** The account's number changed (every other device signed out): alert its email and devices. */
 export interface AccountPhoneChangedEvent {
   accountId: string;
+  // the devices the change signed out (their rows are gone): one last push
+  signedOutDeviceTokens: string[];
 }
 
 export interface OrderCreatedEvent {

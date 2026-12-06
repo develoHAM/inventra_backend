@@ -107,8 +107,11 @@ export class AuthService {
     if (credentials.type !== 'password') {
       return false;
     }
+    // Only a PASSWORD login reserves an address (as the code start, adding a
+    // password and UQ_login_methods_local_email say). A social login's email
+    // came from its provider, and is never matched to an account by email.
     const existing = await this.prisma.accountLoginMethod.findFirst({
-      where: { email: credentials.email },
+      where: { method: 'local', email: credentials.email },
     });
     return existing !== null;
   }
@@ -336,15 +339,23 @@ export class AuthService {
     return stored;
   }
 
-  /** Rotation: a refresh token works once; the next session gets a new one. */
+  /**
+   * Rotation: a refresh token works once; the next session gets a new one.
+   * "Only if it's still live" is part of the write: if a sign-out (or
+   * another use of this same token) revoked it since findLiveSession read
+   * it, nothing matches → 401, and no new session is issued.
+   */
   private async revokeSession(tokenHash: string) {
-    await this.prisma.refreshToken.update({
-      where: { tokenHash: tokenHash },
+    const rotated = await this.prisma.refreshToken.updateMany({
+      where: { tokenHash: tokenHash, revokedAt: null },
       data: {
         revokedAt: new Date(),
         revokedReason: RefreshTokenRevokedReason.ROTATED, // back again = a copy
       },
     });
+    if (rotated.count === 0) {
+      throw new UnauthorizedException('Invalid refresh token');
+    }
   }
 
   async refresh(dto: RefreshDto): Promise<SessionResponse> {

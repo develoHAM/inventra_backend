@@ -28,6 +28,7 @@ describe('PhoneChangeService', () => {
   let tx: {
     account: { updateManyAndReturn: jest.Mock; update: jest.Mock };
     refreshToken: { updateMany: jest.Mock };
+    deviceToken: { findMany: jest.Mock; deleteMany: jest.Mock };
   };
   let prisma: { $transaction: jest.Mock };
   let ownerProof: { prove: jest.Mock };
@@ -84,6 +85,13 @@ describe('PhoneChangeService', () => {
         update: step('write phone', {}),
       },
       refreshToken: { updateMany: step('revoke sessions', { count: 2 }) },
+      deviceToken: {
+        findMany: step('read devices', [
+          { token: 'kim-phone' },
+          { token: 'kim-tablet' },
+        ]),
+        deleteMany: step('delete devices', { count: 2 }),
+      },
     };
     prisma = {
       $transaction: jest.fn(
@@ -118,7 +126,7 @@ describe('PhoneChangeService', () => {
     );
   });
 
-  it('in this order: the proof outside; one transaction (lock, spend, claim, release, write, revoke); then the event and a new session', async () => {
+  it('in this order: the proof outside; one transaction (lock, spend, claim, release, write, revoke, devices); then the event and a new session', async () => {
     await expect(service.changePhone(kim, dto)).resolves.toEqual(session);
 
     expect(timeline).toEqual([
@@ -129,6 +137,8 @@ describe('PhoneChangeService', () => {
       'release old number',
       'write phone',
       'revoke sessions',
+      'read devices',
+      'delete devices',
       'commit',
       `emit ${NotificationEvent.ACCOUNT_PHONE_CHANGED}`,
       'find profile',
@@ -228,6 +238,7 @@ describe('PhoneChangeService', () => {
     expect(accounts.releasePhone).not.toHaveBeenCalled();
     expect(tx.account.update).not.toHaveBeenCalled();
     expect(tx.refreshToken.updateMany).not.toHaveBeenCalled();
+    expect(tx.deviceToken.deleteMany).not.toHaveBeenCalled();
     await expect(prisma.$transaction.mock.results[0].value).rejects.toThrow(
       ConflictException,
     );
@@ -263,12 +274,27 @@ describe('PhoneChangeService', () => {
     });
   });
 
-  it('after the commit: account.phoneChanged for the account (the alert email and push)', async () => {
+  it("signs every device out of pushes too: reads the account's device tokens, then deletes them (this device's included: it registers again)", async () => {
+    await service.changePhone(kim, dto);
+
+    expect(tx.deviceToken.findMany).toHaveBeenCalledWith({
+      where: { accountId: 'account-of-kim' },
+      select: { token: true },
+    });
+    expect(tx.deviceToken.deleteMany).toHaveBeenCalledWith({
+      where: { accountId: 'account-of-kim' },
+    });
+  });
+
+  it('after the commit: account.phoneChanged with the devices it signed out (the alert email, and one last push to each)', async () => {
     await service.changePhone(kim, dto);
 
     expect(eventEmitter.emit).toHaveBeenCalledWith(
       NotificationEvent.ACCOUNT_PHONE_CHANGED,
-      { accountId: 'account-of-kim' },
+      {
+        accountId: 'account-of-kim',
+        signedOutDeviceTokens: ['kim-phone', 'kim-tablet'],
+      },
     );
   });
 

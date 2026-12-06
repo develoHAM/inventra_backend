@@ -3,7 +3,10 @@ import { Test } from '@nestjs/testing';
 import { jest } from '@jest/globals';
 import request from 'supertest';
 import { AppModule } from '../src/app.module';
-import { NotificationStatus } from '../src/generated/prisma/enums';
+import {
+  NotificationChannel,
+  NotificationStatus,
+} from '../src/generated/prisma/enums';
 import { PrismaService } from '../src/prisma/prisma.service';
 import { NotificationEvent } from '../src/notifications/notification-events';
 import { FakeSocialVerifier } from '../src/social-auth/verifiers/fake.verifier';
@@ -99,12 +102,22 @@ describe('Changing your phone number (e2e)', () => {
     const kimNewPhone = nextPhone();
     let kim: Session;
     let kimAccountId: string;
+    let kimNewAccess: string; // the session the change hands this device
+    const kimDevices = ['pc-kim-phone', 'pc-kim-tablet'];
 
     beforeAll(async () => {
       // an earlier run must not make the Mailpit check pass
       await clearInbox(kimEmail);
       kim = await signUpOn(kimPhone, kimEmail);
       kimAccountId = await accountIdOf(kimPhone);
+      // two devices that get pushes before the change
+      for (const token of kimDevices) {
+        await request(http)
+          .post('/devices')
+          .set('Authorization', `Bearer ${kim.accessToken}`)
+          .send({ token: token, platform: 'ANDROID' })
+          .expect(204);
+      }
     });
 
     it('a sign-up claims its number', async () => {
@@ -164,6 +177,7 @@ describe('Changing your phone number (e2e)', () => {
         proof: passwordProof,
       }).expect(200);
       const session = response.body as SessionBody;
+      kimNewAccess = session.accessToken;
 
       expect(session.accessToken).toEqual(expect.any(String));
       expect(session.refreshToken).toEqual(expect.any(String));
@@ -191,6 +205,38 @@ describe('Changing your phone number (e2e)', () => {
         .post('/auth/phone/start')
         .send({ phone: kimPhone, purpose: 'SIGNUP' })
         .expect(200);
+    });
+
+    it('every device was signed out of pushes: its rows are gone, and each got the alert one last time', async () => {
+      expect(
+        await prisma.deviceToken.count({ where: { accountId: kimAccountId } }),
+      ).toBe(0);
+      for (const token of kimDevices) {
+        await waitFor(() =>
+          prisma.notification.findFirst({
+            where: {
+              eventType: NotificationEvent.ACCOUNT_PHONE_CHANGED,
+              channel: NotificationChannel.PUSH,
+              recipientAddress: token,
+              status: NotificationStatus.SENT,
+            },
+          }),
+        );
+      }
+    });
+
+    it('this device registers its push token again with its new session (the app does it after the change)', async () => {
+      await request(http)
+        .post('/devices')
+        .set('Authorization', `Bearer ${kimNewAccess}`)
+        .send({ token: kimDevices[0], platform: 'ANDROID' })
+        .expect(204);
+
+      expect(
+        await prisma.deviceToken.count({
+          where: { accountId: kimAccountId, token: kimDevices[0] },
+        }),
+      ).toBe(1);
     });
 
     it('Kim is emailed "phone number changed" through the queue', async () => {
