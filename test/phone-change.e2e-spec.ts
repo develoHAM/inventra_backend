@@ -409,7 +409,7 @@ describe('Changing your phone number (e2e)', () => {
   });
 
   describe('deleting the account after a change', () => {
-    it('takes a proof of the NEW number (the old one → 400), then releases its claim', async () => {
+    it('is locked for 7 days (403 with the date, the proof not spent); afterwards it takes a proof of the NEW number, then releases its claim', async () => {
       const parkPhone = nextPhone();
       const parkNewPhone = nextPhone();
       const park = await signUpOn(parkPhone, 'park@pc.test');
@@ -424,29 +424,38 @@ describe('Changing your phone number (e2e)', () => {
       }).expect(200);
       const parkAccess = (changed.body as Session).accessToken;
       const parkAccountId = await accountIdOf(parkNewPhone);
+      const deleteMe = (phoneVerificationToken: string) =>
+        request(http)
+          .delete('/me')
+          .set('Authorization', `Bearer ${parkAccess}`)
+          .send({ phoneVerificationToken: phoneVerificationToken });
+      const newNumberProof = await verifiedPhoneToken(
+        app,
+        parkNewPhone,
+        'DELETE_ACCOUNT',
+      );
 
-      await request(http)
-        .delete('/me')
-        .set('Authorization', `Bearer ${parkAccess}`)
-        .send({
-          phoneVerificationToken: await verifiedPhoneToken(
-            app,
-            parkPhone,
-            'DELETE_ACCOUNT',
-          ),
-        })
-        .expect(400);
-      await request(http)
-        .delete('/me')
-        .set('Authorization', `Bearer ${parkAccess}`)
-        .send({
-          phoneVerificationToken: await verifiedPhoneToken(
-            app,
-            parkNewPhone,
-            'DELETE_ACCOUNT',
-          ),
-        })
-        .expect(204);
+      // right after the change: locked, about 7 days ahead
+      const locked = await deleteMe(newNumberProof).expect(403);
+      const lockedUntil = (locked.body as { deletionLockedUntil: string })
+        .deletionLockedUntil;
+      const daysAhead =
+        (new Date(lockedUntil).getTime() - Date.now()) / (24 * 60 * 60 * 1000);
+      expect(daysAhead).toBeGreaterThan(6.9);
+      expect(daysAhead).toBeLessThanOrEqual(7);
+      expect(messageOf(locked)).toBe(
+        `Account deletion is locked until ${lockedUntil}: its password or phone number changed recently`,
+      );
+
+      // a week later (simulated: the lock moved into the past)
+      await prisma.account.update({
+        where: { id: parkAccountId },
+        data: { deletionLockedUntil: new Date(Date.now() - 60 * 1000) },
+      });
+      await deleteMe(
+        await verifiedPhoneToken(app, parkPhone, 'DELETE_ACCOUNT'),
+      ).expect(400); // the old number's proof
+      await deleteMe(newNumberProof).expect(204); // the same proof as the 403: it wasn't spent
 
       expect(
         await prisma.phoneClaim.count({ where: { accountId: parkAccountId } }),

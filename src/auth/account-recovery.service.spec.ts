@@ -17,6 +17,7 @@ describe('AccountRecoveryService', () => {
     accountLoginMethod: { findFirst: jest.Mock; update: jest.Mock };
     refreshToken: { updateMany: jest.Mock };
     deviceToken: { findMany: jest.Mock; deleteMany: jest.Mock };
+    account: { updateMany: jest.Mock };
   };
   let prisma: {
     emailLookup: { count: jest.Mock; create: jest.Mock };
@@ -45,6 +46,7 @@ describe('AccountRecoveryService', () => {
         findMany: jest.fn().mockResolvedValue([{ token: 'old-phone' }]),
         deleteMany: jest.fn().mockResolvedValue({ count: 1 }),
       },
+      account: { updateMany: jest.fn().mockResolvedValue({ count: 1 }) },
     };
     prisma = {
       emailLookup: {
@@ -251,6 +253,30 @@ describe('AccountRecoveryService', () => {
       );
     });
 
+    it('takes the account lock FIRST, on a live account only (account → login method: the order DELETE /me uses), writing the 7-day deletion lock', async () => {
+      await service.resetPassword(input);
+
+      expect(tx.account.updateMany).toHaveBeenCalledWith({
+        where: { id: 'account-1', deletedAt: null },
+        data: { deletionLockedUntil: new Date('2026-12-11T10:00:00.000Z') }, // now + 7 days
+      });
+      expect(tx.account.updateMany.mock.invocationCallOrder[0]).toBeLessThan(
+        tx.accountLoginMethod.update.mock.invocationCallOrder[0],
+      );
+    });
+
+    it('the account was deleted meanwhile (the lock matched nothing) → the same generic 400, nothing changed', async () => {
+      tx.account.updateMany.mockResolvedValue({ count: 0 });
+
+      await expect(service.resetPassword(input)).rejects.toThrow(
+        new BadRequestException('Invalid or expired email verification'),
+      );
+      expect(tx.accountLoginMethod.update).not.toHaveBeenCalled();
+      expect(tx.refreshToken.updateMany).not.toHaveBeenCalled();
+      expect(tx.deviceToken.deleteMany).not.toHaveBeenCalled();
+      expect(eventEmitter.emit).not.toHaveBeenCalled();
+    });
+
     it('emits account.passwordReset with the account id and the devices it signed out (for one last push), after the commit', async () => {
       await service.resetPassword(input);
 
@@ -276,6 +302,7 @@ describe('AccountRecoveryService', () => {
       expect(tx.accountLoginMethod.update).not.toHaveBeenCalled();
       expect(tx.refreshToken.updateMany).not.toHaveBeenCalled();
       expect(tx.deviceToken.deleteMany).not.toHaveBeenCalled();
+      expect(tx.account.updateMany).not.toHaveBeenCalled(); // no lock either
       expect(eventEmitter.emit).not.toHaveBeenCalled();
       // committed, so the proof stays spent: every attempt costs a new code
       await expect(

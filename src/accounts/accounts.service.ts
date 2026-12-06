@@ -22,6 +22,13 @@ export interface AccountRequestView {
   message: string | null; // the 반려 사유, when one was written
 }
 
+/**
+ * How long DELETE /me stays refused after a password reset or a number
+ * change: time for the real owner to notice the alerts before an account
+ * taken over through its inbox can be deleted.
+ */
+export const DELETION_LOCK_DAYS = 7;
+
 /** Sign-ins (accounts) and which of their company profiles to open. */
 @Injectable()
 export class AccountsService {

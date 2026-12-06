@@ -19,6 +19,7 @@ import {
 } from '../notifications/notification-events';
 import { EventEmitter2 } from '@nestjs/event-emitter';
 import { PasswordService } from './password.service';
+import { DELETION_LOCK_DAYS } from '../accounts/accounts.service';
 
 /** Find-email lookups one number may make per rolling 24 hours. */
 const DAILY_EMAIL_LOOKUP_LIMIT = 5;
@@ -115,6 +116,22 @@ export class AccountRecoveryService {
       });
       if (!loginMethod) {
         return null; // commit: the proof stays spent, so every try costs a code
+      }
+
+      // The account lock FIRST (account → login method, the order DELETE /me
+      // takes them in, so the two can't deadlock), on a live account only.
+      // The same write starts the 7 days without deletion: a reset needs
+      // only the inbox, so the real owner gets time to see the alerts.
+      const locked = await transaction.account.updateMany({
+        where: { id: loginMethod.accountId, deletedAt: null },
+        data: {
+          deletionLockedUntil: new Date(
+            Date.now() + DELETION_LOCK_DAYS * 24 * 60 * 60 * 1000,
+          ),
+        },
+      });
+      if (locked.count === 0) {
+        return null; // deleted since the lookup: the same answer as no login
       }
 
       await transaction.accountLoginMethod.update({

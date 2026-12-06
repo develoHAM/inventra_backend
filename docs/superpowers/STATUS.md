@@ -1,7 +1,7 @@
 # Inventra — Project Status & Handoff
 
 > Living status doc. Read this first when resuming (especially on a different machine).
-> Last updated: 2026-12-06.
+> Last updated: 2026-12-07.
 
 **Inventra** = multi-tenant inventory-management SaaS (Korean concession-store model — companies operate "corners" inside physical stores).
 **Stack:** NestJS 11 · Prisma 7 (driver adapters, client generated to `src/generated/prisma`) · PostgreSQL · Jest + supertest · npm.
@@ -32,7 +32,25 @@
 | Members | **Many branches & leaving** (membership piece 3 of 3: several branches per person, leaving, removal, company closure, account deletion) | ✅ complete (Tasks 1–5) |
 | Requests | **Requests & review** (declining a join request · the business registration certificate with the admin's review and refusal · changing your phone number) | ✅ complete (3 of 3) |
 
-## Where we are right now — Changing your phone number: complete (2026-12-06)
+## Where we are right now — Final-review follow-ups: complete (2026-12-07)
+
+Spec `docs/superpowers/specs/2026-12-06-final-review-follow-ups-design.md`, plan `docs/superpowers/plans/2026-12-06-final-review-follow-ups.md` (2 tasks, native execution). The four findings the phone-change review left for the user, decided 2026-12-06:
+
+- **Task 1** (`501d8b2`):
+  - **Rotation is a conditional write:** refresh and `/auth/switch` revoke the old token only where `revokedAt` is still null; a count of 0 → 401 `Invalid refresh token`, before any new session. A refresh racing a forced sign-out can't survive it.
+  - **One rule for "email already registered":** sign-up's early check looks at password logins only, like the code start, adding a password and `UQ_login_methods_local_email`. A social login's provider email no longer blocks a password sign-up.
+  - **Signed-out devices hear once, then stop:** a password reset and a number change read the account's device tokens, delete them, and hand them to the alert. Each signed-out device gets the "password changed" / "number changed" push one last time. `notifyAccount` takes an optional `deviceTokens` (given, even empty, means exactly those).
+- **Task 2**, **no deleting an account for 7 days after a password reset or a number change:**
+  - `accounts.deletion_locked_until` (`DELETION_LOCK_DAYS = 7`), set by the reset and the change inside their transactions;
+  - `DELETE /me` checks it under the account lock → 403 `{ statusCode, message: 'Account deletion is locked until <ISO>: its password or phone number changed recently', deletionLockedUntil }`, and the phone proof isn't spent;
+  - the reset now takes the **account lock first** (as every writer does), which also removed a deadlock the first draft would have had with `DELETE /me`.
+  - Migration `20261206145727_account_deletion_lock` (one nullable column).
+- **App contract:** after `PUT /me/phone` succeeds, register the push token again (`POST /devices`); after a password reset, signing in registers as usual. Show `deletionLockedUntil` when `DELETE /me` answers 403.
+- **1630 unit tests green (106 suites) + 391 e2e green (19 suites)** — both **measured** 2026-12-07 (`Tests: 391 passed, 391 total`, on a database rebuilt from all 37 migrations).
+
+**Next:** the user's choice. From the phone-change spec's "Built for later": identity verification (PASS/NICE/KCB), recycled numbers, the admin restoring an account by hand, request throttling.
+
+## Changing your phone number: complete (2026-12-06)
 
 Spec `docs/superpowers/specs/2026-12-03-changing-phone-number-design.md`, plan `docs/superpowers/plans/2026-12-03-changing-phone-number.md` (4 tasks, native execution). **Third of three** pieces the user picked (decline → certificate → phone number); the requests & review track is complete.
 
@@ -57,7 +75,7 @@ Spec `docs/superpowers/specs/2026-12-03-changing-phone-number-design.md`, plan `
 - **Deploy:** the three migrations (`phone_changes`, `phone_claims`, `refresh_token_revoked_reason`). No new permissions; `npm run seed` is harmless.
 - **1619 unit tests green (106 suites) + 385 e2e green (19 suites)** — both **measured** 2026-12-06 (`Tests: 385 passed, 385 total`, on a database rebuilt from all 36 migrations).
 
-**Next:** offer the `/phase-blog` for this piece; then the user's choice. From the spec's "Built for later": identity verification (PASS/NICE/KCB) with CI, recycled numbers, the admin restoring an account by hand, request throttling (login, find-email, the proof's password).
+**Next (at the time):** the phase blog (written: `blog/*/Changing-The-Thing-You-Prove-Things-With_2026-12-06.md`), then the review's four findings; built, see the section above.
 
 ## The business registration certificate (사업자등록증): complete (2026-12-02)
 
@@ -353,14 +371,15 @@ The DB, secrets, and generated client are **not** in the repo. After `git pull`:
 3. `docker compose up -d` (postgres + redis + **minio** + **mailpit** — MinIO console at `localhost:${MINIO_CONSOLE_PORT}`, Mailpit inbox at `localhost:${MAILPIT_UI_PORT}`). The app and **every** e2e suite need Redis up (BullMQ connects at boot), and every suite that signs up with a password needs Mailpit (sign-up reads an email code).
 4. `npx prisma generate` (client generates into `src/generated/prisma`, which is gitignored)
 5. `npx prisma migrate deploy` then `npm run seed` (or `npx prisma migrate reset --force` which also seeds via `prisma/seed.ts`). **An existing database whose admin has no phone yet** (anything seeded before 2026-11-29): `20261129131220_accounts_phone_required` fails on the NULL and changes nothing. Since 2026-12-06 **the seed never changes an existing admin's number**, so give the admin its phone by hand, in `psql`, with the values from that machine's `.env` (digits only, and the email lowercase): `UPDATE accounts SET phone = '<SEED_ADMIN_PHONE>' WHERE id = (SELECT account_id FROM account_login_methods WHERE method = 'local' AND email = '<SEED_ADMIN_EMAIL>');` (1 row). If the database is otherwise up to date, run that, then `migrate deploy`. If it's further behind, `migrate deploy` applies the older migrations and stops at this one, marked failed; then `npx prisma migrate resolve --rolled-back 20261129131220_accounts_phone_required`, the `UPDATE` above, check `SELECT count(*) FROM accounts WHERE phone IS NULL` is 0, and `migrate deploy` again (`20261206020717_phone_claims` then gives the admin its claim).
-6. `npm test` (unit — 1619 green across 106 suites) and `npm run test:e2e` (19 suites, incl. uploads, CSV·xlsx import/export, notifications via Mailpit, phone verification, account recovery, push, social login, members, accounts, leaving and the phone change)
+6. `npm test` (unit — 1630 green across 106 suites) and `npm run test:e2e` (19 suites, incl. uploads, CSV·xlsx import/export, notifications via Mailpit, phone verification, account recovery, push, social login, members, accounts, leaving and the phone change)
 
-Latest migration: `prisma/migrations/20261206121331_refresh_token_revoked_reason`. (`20261206020717_phone_claims` gives every existing live account its claim, so `migrate deploy` is enough on an older database.) The seed also adds new permissions (e.g. `companies.refuse`), so run `npm run seed` after every pull that changes `prisma/seed.ts`. **Keep the `prisma` CLI + `@prisma/client` + `@prisma/adapter-pg` all on the same major (v7); don't bump to the v8 RC.**
+Latest migration: `prisma/migrations/20261206145727_account_deletion_lock`. (`20261206020717_phone_claims` gives every existing live account its claim, so `migrate deploy` is enough on an older database.) The seed also adds new permissions (e.g. `companies.refuse`), so run `npm run seed` after every pull that changes `prisma/seed.ts`. **Keep the `prisma` CLI + `@prisma/client` + `@prisma/adapter-pg` all on the same major (v7); don't bump to the v8 RC.**
 
 ⚠️ **A dev database from before the roles & branches track** (e.g. the other laptop's): `20261107182006_branch_managers` drops `company_stores.manager_user_id` **without copying it** (only this machine's database was checked, and it had no manager links). Before `migrate deploy` there, note each corner's manager, then put them back with `POST /profiles/:id/branches { cornerId }` (the old `PUT /users/:id/branch` is gone).
 
 ## Key references in-repo
-- `docs/superpowers/specs/2026-12-03-changing-phone-number-design.md` + `docs/superpowers/plans/2026-12-03-changing-phone-number.md` — changing your phone number (latest)
+- `docs/superpowers/specs/2026-12-06-final-review-follow-ups-design.md` + `docs/superpowers/plans/2026-12-06-final-review-follow-ups.md` — the phone-change review's follow-ups (latest)
+- `docs/superpowers/specs/2026-12-03-changing-phone-number-design.md` + `docs/superpowers/plans/2026-12-03-changing-phone-number.md` — changing your phone number
 - `docs/superpowers/specs/2026-11-30-company-certificate-design.md` + `docs/superpowers/plans/2026-11-30-company-certificate.md` — the business registration certificate
 - `docs/superpowers/specs/2026-11-30-declining-join-requests-design.md` + `docs/superpowers/plans/2026-11-30-declining-join-requests.md` — declining a join request
 - `docs/superpowers/specs/2026-11-26-admin-phone-design.md` + `docs/superpowers/plans/2026-11-26-admin-phone.md` — the platform admin's phone

@@ -126,6 +126,10 @@ describe('PhoneChangeService', () => {
     );
   });
 
+  afterEach(() => {
+    jest.useRealTimers();
+  });
+
   it('in this order: the proof outside; one transaction (lock, spend, claim, release, write, revoke, devices); then the event and a new session', async () => {
     await expect(service.changePhone(kim, dto)).resolves.toEqual(session);
 
@@ -256,12 +260,17 @@ describe('PhoneChangeService', () => {
     );
   });
 
-  it('writes the new number on the account, and ends every one of its sessions (all devices)', async () => {
+  it('writes the new number on the account, locking deletion for 7 days in the same statement, and ends every one of its sessions (all devices)', async () => {
+    jest.useFakeTimers({ now: new Date('2026-12-06T09:00:00.000Z') });
+
     await service.changePhone(kim, dto);
 
     expect(tx.account.update).toHaveBeenCalledWith({
       where: { id: 'account-of-kim' },
-      data: { phone: newPhone },
+      data: {
+        phone: newPhone,
+        deletionLockedUntil: new Date('2026-12-13T09:00:00.000Z'), // now + 7 days
+      },
     });
     expect(tx.refreshToken.updateMany).toHaveBeenCalledWith({
       where: { accountId: 'account-of-kim', revokedAt: null },

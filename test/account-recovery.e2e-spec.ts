@@ -281,6 +281,19 @@ describe('Account recovery (e2e)', () => {
         .expect(201);
     });
 
+    it('deleting the account is now locked for 7 days (an inbox alone must not be able to delete it at once)', async () => {
+      const account = await prisma.account.findFirstOrThrow({
+        where: { phone: ownerPhone, deletedAt: null },
+        select: { deletionLockedUntil: true },
+      });
+
+      const daysAhead =
+        (account.deletionLockedUntil!.getTime() - Date.now()) /
+        (24 * 60 * 60 * 1000);
+      expect(daysAhead).toBeGreaterThan(6.9);
+      expect(daysAhead).toBeLessThanOrEqual(7);
+    });
+
     it('the reset signed every device out of pushes: the row is gone, and it got the alert one last time', async () => {
       expect(
         await prisma.deviceToken.count({ where: { token: 'ar-owner-phone' } }),

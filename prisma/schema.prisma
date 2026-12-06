@@ -74,6 +74,9 @@ model Account {
   createdAt     DateTime  @default(now()) @map("created_at") @db.Timestamptz(6)
   updatedAt     DateTime  @default(now()) @updatedAt @map("updated_at") @db.Timestamptz(6)
   deletedAt     DateTime? @map("deleted_at") @db.Timestamptz(6)
+  // DELETE /me is refused until then: set to now + 7 days by a password
+  // reset or a number change (an inbox alone mustn't delete the account)
+  deletionLockedUntil DateTime? @map("deletion_locked_until") @db.Timestamptz(6)
 
   lastProfile   Profile?             @relation("AccountLastProfile", fields: [lastProfileId], references: [id])
   profiles      Profile[]            @relation("AccountProfiles")

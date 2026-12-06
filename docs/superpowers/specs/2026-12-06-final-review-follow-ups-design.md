@@ -1,7 +1,7 @@
 # Final-Review Follow-ups (Changing Your Phone Number): Design
 
 **Date:** 2026-12-06
-**Status:** the four decisions were made by the user on 2026-12-06 after the final whole-branch review of "changing your phone number" (`docs/superpowers/specs/2026-12-03-changing-phone-number-design.md`); this short design writes them down. A small change: no builder check.
+**Status:** **built** (2026-12-07; plan `docs/superpowers/plans/2026-12-06-final-review-follow-ups.md`, 2 tasks). The four decisions were made by the user on 2026-12-06 after the final whole-branch review of "changing your phone number" (`docs/superpowers/specs/2026-12-03-changing-phone-number-design.md`); this short design writes them down. A small change: no builder check. See "As built" at the end.
 
 ---
 
@@ -95,3 +95,10 @@ The final review of the phone-change piece left four findings that were the user
 
 - Where the 7 days lives (a constant beside the service).
 - Test names and the e2e suite layout.
+
+## As built (2026-12-07)
+
+Measured: **1630 unit tests (106 suites), 391 e2e (19 suites)**, on a database rebuilt from all 37 migrations. Commits: Task 1 `501d8b2`, Task 2 (the cooldown and the docs).
+
+- As designed, with one correction found while explaining the diff: the first draft wrote the reset's deletion lock **after** updating the login method, the opposite of `DELETE /me`'s order (account → login method), so the two could deadlock. The reset now takes the account lock **first**, as `updateMany` on a live account (deleted meanwhile → the same generic 400), writing the lock in that statement. The phone change already locked the account first.
+- The migration is `20261206145727_account_deletion_lock`: one nullable column, no backfill.

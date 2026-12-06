@@ -8,7 +8,10 @@ import { EventEmitter2 } from '@nestjs/event-emitter';
 import { PrismaService } from '../prisma/prisma.service';
 import { OwnerProofService } from '../social-auth/owner-proof/owner-proof.service';
 import { PhoneVerificationService } from '../phone-verification/phone-verification.service';
-import { AccountsService } from '../accounts/accounts.service';
+import {
+  AccountsService,
+  DELETION_LOCK_DAYS,
+} from '../accounts/accounts.service';
 import { AuthService } from '../auth/auth.service';
 import {
   PhoneVerificationPurpose,
@@ -90,10 +93,16 @@ export class PhoneChangeService {
         locked.phone,
       );
 
-      // 4. The number itself, on the account.
+      // 4. The number itself, on the account, and no deleting the account
+      // for 7 days (the owner gets time to see the alerts first).
       await transaction.account.update({
         where: { id: account.accountId },
-        data: { phone: dto.phone },
+        data: {
+          phone: dto.phone,
+          deletionLockedUntil: new Date(
+            now.getTime() + DELETION_LOCK_DAYS * 24 * 60 * 60 * 1000,
+          ),
+        },
       });
 
       // 5. Every session ends (the number is a recovery key, like the

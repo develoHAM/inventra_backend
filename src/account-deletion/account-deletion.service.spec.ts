@@ -2,6 +2,8 @@ import {
   BadRequestException,
   ConflictException,
   ForbiddenException,
+  HttpException,
+  HttpStatus,
   Logger,
   UnauthorizedException,
 } from '@nestjs/common';
@@ -50,7 +52,7 @@ describe('AccountDeletionService', () => {
   /** The order things happened in: the lock, each step, the commit, events, disconnects. */
   let timeline: string[];
   /** What the account lock returns: [] when the account is already deleted. */
-  let lockedRows: { phone: string }[];
+  let lockedRows: { phone: string; deletionLockedUntil: Date | null }[];
 
   const han: AuthAccount = { accountId: 'account-of-han', profileId: 'han-a' };
   const dto = { phoneVerificationToken: 'raw-phone-token' };
@@ -107,7 +109,7 @@ describe('AccountDeletionService', () => {
 
   beforeEach(() => {
     timeline = [];
-    lockedRows = [{ phone: '01012345678' }];
+    lockedRows = [{ phone: '01012345678', deletionLockedUntil: null }];
     tx = {
       account: {
         updateManyAndReturn: jest.fn(() => {
@@ -247,13 +249,47 @@ describe('AccountDeletionService', () => {
     expect(prisma.$transaction).not.toHaveBeenCalled();
   });
 
-  it('locks only a live account, and reads its phone in the same statement', async () => {
+  it('locks only a live account, and reads its phone and its deletion lock in the same statement', async () => {
     await service.deleteAccount(han, dto);
 
     expect(tx.account.updateManyAndReturn).toHaveBeenCalledWith({
       where: { id: 'account-of-han', deletedAt: null },
       data: { updatedAt: ANY_DATE },
-      select: { phone: true },
+      select: { phone: true, deletionLockedUntil: true },
+    });
+  });
+
+  describe('the 7-day lock after a password reset or a number change', () => {
+    it('a lock still ahead → 403 with the date, and nothing after the lock runs (the phone proof not spent)', async () => {
+      const lockedUntil = new Date(Date.now() + 3 * 24 * 60 * 60 * 1000);
+      lockedRows = [{ phone: '01012345678', deletionLockedUntil: lockedUntil }];
+
+      const refusal = await service
+        .deleteAccount(han, dto)
+        .then(() => null)
+        .catch((error: unknown) => error);
+
+      expect(refusal).toBeInstanceOf(HttpException);
+      expect((refusal as HttpException).getStatus()).toBe(HttpStatus.FORBIDDEN);
+      expect((refusal as HttpException).getResponse()).toEqual({
+        statusCode: HttpStatus.FORBIDDEN,
+        message: `Account deletion is locked until ${lockedUntil.toISOString()}: its password or phone number changed recently`,
+        deletionLockedUntil: lockedUntil.toISOString(),
+      });
+      expect(timeline).toEqual(['lock account']);
+      expect(eventEmitter.emit).not.toHaveBeenCalled();
+    });
+
+    it('a lock that has passed is no lock: the deletion goes ahead', async () => {
+      lockedRows = [
+        {
+          phone: '01012345678',
+          deletionLockedUntil: new Date(Date.now() - 60 * 1000),
+        },
+      ];
+
+      await expect(service.deleteAccount(han, dto)).resolves.toBeUndefined();
+      expect(timeline).toContain('mark account deleted');
     });
   });
 

@@ -70,7 +70,12 @@
 - [ ] **Step 5 (human):** `npm run test:e2e 2>&1 | tee e2e.log`. Expected: all green.
 - [ ] **Step 6:** Commit and push: `fix(auth,notifications): rotation is a conditional write; one rule for a taken email; signed-out devices hear once, then stop`.
 
-### Task 2: The deletion cooldown, then the docs (one migration)
+### Task 2: The deletion cooldown, then the docs (one migration) — ✅ done (unit 1630, e2e 391, measured 2026-12-07)
+
+**As built:**
+- **Ruling (found while explaining the diff):** the reset takes the account lock first (`updateMany` on a live account, writing the lock; count 0 → the generic 400). The plan's "an `account.update` in the reset's transaction" would have locked login method → account, against `DELETE /me`'s account → login method.
+- The migration is `20261206145727_account_deletion_lock` (Prisma's SQL, no edit).
+- The e2e moves the lock into the past with Prisma to simulate the week passing, then reuses the unspent proof.
 
 **Files:**
 - Modify:

@@ -1,5 +1,7 @@
 import {
   ForbiddenException,
+  HttpException,
+  HttpStatus,
   Injectable,
   Logger,
   UnauthorizedException,
@@ -61,10 +63,24 @@ export class AccountDeletionService {
         const [locked] = await transaction.account.updateManyAndReturn({
           where: { id: account.accountId, deletedAt: null },
           data: { updatedAt: now },
-          select: { phone: true },
+          select: { phone: true, deletionLockedUntil: true },
         });
         if (!locked) {
           throw new UnauthorizedException(); // deleted since the guard let this request in
+        }
+        // The 7 days after a password reset or a number change, read under
+        // the lock: a reset committing just now is seen, not missed. The
+        // throw rolls back, so the phone proof isn't spent.
+        if (locked.deletionLockedUntil && locked.deletionLockedUntil > now) {
+          const lockedUntil = locked.deletionLockedUntil.toISOString();
+          throw new HttpException(
+            {
+              statusCode: HttpStatus.FORBIDDEN,
+              message: `Account deletion is locked until ${lockedUntil}: its password or phone number changed recently`,
+              deletionLockedUntil: lockedUntil, // for the app to show the date
+            },
+            HttpStatus.FORBIDDEN,
+          );
         }
 
         // 2. The proof: this account's own phone, for this purpose, once.
