@@ -135,24 +135,27 @@ describe('PhoneVerificationService', () => {
       expect(prisma.phoneVerification.create).not.toHaveBeenCalled();
     });
 
-    it('refuses SIGNUP for a phone that already belongs to a live account (409)', async () => {
-      prisma.account.findFirst.mockResolvedValue({ id: 'account-1' });
-
-      await expect(
-        service.start(phone, PhoneVerificationPurpose.SIGNUP),
-      ).rejects.toThrow(ConflictException);
-      expect(prisma.account.findFirst).toHaveBeenCalledWith({
-        where: { phone: phone, deletedAt: null },
-        select: { id: true },
-      });
-      expect(prisma.phoneVerification.create).not.toHaveBeenCalled();
-    });
-
     it.each([
-      PhoneVerificationPurpose.FIND_ID,
-      PhoneVerificationPurpose.RESET_PASSWORD,
+      PhoneVerificationPurpose.SIGNUP,
+      PhoneVerificationPurpose.CHANGE_PHONE,
     ])(
-      'does not check registration for %s (recovery needs a registered phone)',
+      'refuses %s for a phone that already belongs to a live account (409)',
+      async (purpose) => {
+        prisma.account.findFirst.mockResolvedValue({ id: 'account-1' });
+
+        await expect(service.start(phone, purpose)).rejects.toThrow(
+          new ConflictException('Phone already registered'),
+        );
+        expect(prisma.account.findFirst).toHaveBeenCalledWith({
+          where: { phone: phone, deletedAt: null },
+          select: { id: true },
+        });
+        expect(prisma.phoneVerification.create).not.toHaveBeenCalled();
+      },
+    );
+
+    it.each([PhoneVerificationPurpose.DELETE_ACCOUNT])(
+      'does not check registration for %s (it proves the account’s own number)',
       async (purpose) => {
         prisma.account.findFirst.mockResolvedValue({ id: 'account-1' });
 

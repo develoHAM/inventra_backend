@@ -46,7 +46,7 @@ describe('StartVerificationDto', () => {
     expect(failedFields).toEqual(['phone']);
   });
 
-  it.each(['SIGNUP', 'DELETE_ACCOUNT'])(
+  it.each(['SIGNUP', 'CHANGE_PHONE', 'DELETE_ACCOUNT'])(
     'accepts purpose %s',
     async (purpose) => {
       const { failedFields } = await check(StartVerificationDto, {

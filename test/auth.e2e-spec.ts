@@ -12,6 +12,8 @@ describe('Auth & Authorization (e2e)', () => {
   let app: INestApplication;
   let prisma: PrismaService;
   let http: any;
+  // supertest's own type for the untyped server above (used by newer tests)
+  const typedServer = () => http as Parameters<typeof request>[0];
 
   const owner = {
     companyName: 'E2E Corp',
@@ -209,14 +211,25 @@ describe('Auth & Authorization (e2e)', () => {
       .expect(201);
     expect(rotated.body.refreshToken).toEqual(expect.any(String));
 
-    // replay the now-revoked token → reuse detection → 401
-    await request(http)
+    // replay the now-revoked (ROTATED) token: only a copy can come back →
+    // reuse detection → 401, and every session of the account ends
+    const replay = await request(typedServer())
       .post('/auth/refresh')
       .send({ refreshToken: oldRefresh })
       .expect(401);
+    expect((replay.body as { message: string }).message).toBe(
+      'Refresh token reuse detected',
+    );
+    await request(typedServer())
+      .post('/auth/refresh')
+      .send({
+        refreshToken: (rotated.body as { refreshToken: string }).refreshToken,
+      })
+      .expect(401);
   });
 
-  it('11. logout revokes the refresh token', async () => {
+  it('11. logout revokes the refresh token: a plain 401 later, and no other session is touched', async () => {
+    const otherDevice = await loginMember().expect(201);
     const { body } = await loginMember().expect(201);
 
     await request(http)
@@ -225,11 +238,22 @@ describe('Auth & Authorization (e2e)', () => {
       .send({ refreshToken: body.refreshToken })
       .expect(201);
 
-    // the revoked token can no longer refresh
-    await request(http)
+    // the revoked (LOGGED_OUT) token can no longer refresh…
+    const refused = await request(typedServer())
       .post('/auth/refresh')
       .send({ refreshToken: body.refreshToken })
       .expect(401);
+    expect((refused.body as { message: string }).message).toBe(
+      'Invalid refresh token',
+    );
+    // …but it isn't a copy: no alarm, the other device's session still works
+    await request(typedServer())
+      .post('/auth/refresh')
+      .send({
+        refreshToken: (otherDevice.body as { refreshToken: string })
+          .refreshToken,
+      })
+      .expect(201);
   });
 
   it('12. a STAFF member cannot approve a company (403), but ADMIN could', async () => {

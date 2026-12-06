@@ -7,7 +7,10 @@ import {
 } from '@nestjs/common';
 import { PrismaService } from '../prisma/prisma.service';
 import { EmailVerificationService } from '../email-verification/email-verification.service';
-import { EmailVerificationPurpose } from '../generated/prisma/enums';
+import {
+  EmailVerificationPurpose,
+  RefreshTokenRevokedReason,
+} from '../generated/prisma/enums';
 import { emailHint } from './mask-email';
 import {
   AccountEmailLookedUpEvent,
@@ -121,9 +124,14 @@ export class AccountRecoveryService {
       // Log out every device of the account, whichever company each had
       // open: refresh tokens stop working now; issued access tokens expire on
       // their own (15 min).
+      // SIGNED_OUT (on purpose): an old device presenting its token later
+      // gets a plain 401, and can't end the session opened after the reset.
       await transaction.refreshToken.updateMany({
         where: { accountId: loginMethod.accountId, revokedAt: null },
-        data: { revokedAt: new Date() },
+        data: {
+          revokedAt: new Date(),
+          revokedReason: RefreshTokenRevokedReason.SIGNED_OUT,
+        },
       });
       return loginMethod.accountId;
     });

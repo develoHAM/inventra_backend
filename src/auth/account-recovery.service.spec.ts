@@ -5,7 +5,10 @@ import {
 } from '@nestjs/common';
 import { AccountRecoveryService } from './account-recovery.service';
 import type { EmailVerificationService } from '../email-verification/email-verification.service';
-import { EmailVerificationPurpose } from '../generated/prisma/enums';
+import {
+  EmailVerificationPurpose,
+  RefreshTokenRevokedReason,
+} from '../generated/prisma/enums';
 import { NotificationEvent } from '../notifications/notification-events';
 
 describe('AccountRecoveryService', () => {
@@ -217,7 +220,11 @@ describe('AccountRecoveryService', () => {
 
       expect(tx.refreshToken.updateMany).toHaveBeenCalledWith({
         where: { accountId: 'account-1', revokedAt: null },
-        data: { revokedAt: now },
+        // on purpose: an old device presenting one later gets a plain 401
+        data: {
+          revokedAt: now,
+          revokedReason: RefreshTokenRevokedReason.SIGNED_OUT,
+        },
       });
     });
 

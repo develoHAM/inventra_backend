@@ -28,6 +28,7 @@ import { DevicesModule } from './devices/devices.module';
 import { EmailVerificationModule } from './email-verification/email-verification.module';
 import { SocialAuthModule } from './social-auth/social-auth.module';
 import { AccountDeletionModule } from './account-deletion/account-deletion.module';
+import { PhoneChangeModule } from './phone-change/phone-change.module';
 
 @Module({
   imports: [
@@ -53,6 +54,7 @@ import { AccountDeletionModule } from './account-deletion/account-deletion.modul
     EmailVerificationModule,
     SocialAuthModule,
     AccountDeletionModule, // DELETE /me
+    PhoneChangeModule, // PUT /me/phone
     PrismaModule,
     StorageModule,
     SpreadsheetModule,

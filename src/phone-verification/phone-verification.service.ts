@@ -57,9 +57,12 @@ export class PhoneVerificationService {
       );
     }
 
-    // ② Signup needs a phone no live account has: fail now, not after the
-    // user texted.
-    if (purpose === PhoneVerificationPurpose.SIGNUP) {
+    // ② Signup and a number change need a phone no live account has: fail
+    // now, not after the user texted. (The claim decides races later.)
+    if (
+      purpose === PhoneVerificationPurpose.SIGNUP ||
+      purpose === PhoneVerificationPurpose.CHANGE_PHONE
+    ) {
       const owner = await this.prisma.account.findFirst({
         where: {
           phone: phone,

@@ -18,6 +18,7 @@ import type { AuthAccount } from '../auth/types/auth-account';
 import {
   PhoneVerificationPurpose,
   ProfileStatus,
+  RefreshTokenRevokedReason,
 } from '../generated/prisma/enums';
 import { NotificationEvent } from '../notifications/notification-events';
 
@@ -42,7 +43,7 @@ describe('AccountDeletionService', () => {
   let phoneVerification: { consume: jest.Mock };
   let leaving: { leaveInTransaction: jest.Mock };
   let disconnect: { disconnectQuietly: jest.Mock };
-  let accounts: { isPlatformAdmin: jest.Mock };
+  let accounts: { isPlatformAdmin: jest.Mock; releasePhone: jest.Mock };
   let eventEmitter: { emit: jest.Mock };
   let storage: { deleteObject: jest.Mock };
   let warn: jest.SpyInstance;
@@ -177,7 +178,13 @@ describe('AccountDeletionService', () => {
         return Promise.resolve();
       }),
     };
-    accounts = { isPlatformAdmin: jest.fn().mockResolvedValue(false) };
+    accounts = {
+      isPlatformAdmin: jest.fn().mockResolvedValue(false),
+      releasePhone: jest.fn(() => {
+        timeline.push('release phone');
+        return Promise.resolve();
+      }),
+    };
     eventEmitter = {
       emit: jest.fn((name: string) => {
         timeline.push(`emit ${name}`);
@@ -206,7 +213,7 @@ describe('AccountDeletionService', () => {
     );
   });
 
-  it('one transaction, in this order: lock, proof, each company, logins, sessions, devices, the account; then the events, then the disconnects', async () => {
+  it('one transaction, in this order: lock, proof, each company, logins, sessions, devices, the number, the account; then the events, then the disconnects', async () => {
     await expect(service.deleteAccount(han, dto)).resolves.toBeUndefined();
 
     expect(timeline).toEqual([
@@ -219,6 +226,7 @@ describe('AccountDeletionService', () => {
       'delete login methods',
       'revoke sessions',
       'delete devices',
+      'release phone',
       'mark account deleted',
       'commit',
       'emit member.left',
@@ -373,14 +381,27 @@ describe('AccountDeletionService', () => {
 
     expect(tx.refreshToken.updateMany).toHaveBeenCalledWith({
       where: { accountId: 'account-of-han', revokedAt: null },
-      data: { revokedAt: ANY_DATE },
+      data: {
+        revokedAt: ANY_DATE,
+        revokedReason: RefreshTokenRevokedReason.SIGNED_OUT,
+      },
     });
     expect(tx.deviceToken.deleteMany).toHaveBeenCalledWith({
       where: { accountId: 'account-of-han' },
     });
   });
 
-  it('marks the account deleted (old access tokens refused, the phone free) and forgets its last company', async () => {
+  it("releases the account's claim on its own number (as read by the lock): someone else may sign up with it", async () => {
+    await service.deleteAccount(han, dto);
+
+    expect(accounts.releasePhone).toHaveBeenCalledWith(
+      tx,
+      'account-of-han',
+      '01012345678',
+    );
+  });
+
+  it('marks the account deleted (old access tokens refused) and forgets its last company', async () => {
     await service.deleteAccount(han, dto);
 
     expect(tx.account.update).toHaveBeenCalledWith({

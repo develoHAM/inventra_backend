@@ -1,7 +1,7 @@
 # Inventra — Project Status & Handoff
 
 > Living status doc. Read this first when resuming (especially on a different machine).
-> Last updated: 2026-12-02.
+> Last updated: 2026-12-06.
 
 **Inventra** = multi-tenant inventory-management SaaS (Korean concession-store model — companies operate "corners" inside physical stores).
 **Stack:** NestJS 11 · Prisma 7 (driver adapters, client generated to `src/generated/prisma`) · PostgreSQL · Jest + supertest · npm.
@@ -25,14 +25,41 @@
 | 10a | **Reservation auto-expiry sweep** (`@nestjs/schedule` cron releases expired holds) | ✅ complete (blogged) |
 | 10b+ | More cross-cutting concerns / Redis caching (only when measured) | ⏳ not started |
 | Files | **File uploads** (product/brand/avatar images) + **data import/export** (order/audit CSV·xlsx) | ✅ Slices 1–3 complete |
-| Notify | **Notifications** (email · SMS · push) + **account security** (OCTOMO phone verification · find ID · password reset) | ✅ complete (Slices 1a–4) |
+| Notify | **Notifications** (email · SMS · push) + **account security** (OCTOMO phone verification · find email · password reset) | ✅ complete (Slices 1a–4) |
 | Social | **Social login** (Kakao · Google · Facebook · Apple, native app-to-app) + **login methods** (link · add a password · unlink) | ✅ complete (Tasks 1–14) |
 | Members | **Roles & branches** (membership piece 1 of 3: promote/demote, move between branches, one branch per manager, change history, notifications) | ✅ complete (Tasks 1–8) |
 | Members | **One sign-in, many companies** (membership piece 2 of 3: a profile per company, switching, join/create from inside the app) | ✅ complete (Tasks 1, 1b, 2–7) |
 | Members | **Many branches & leaving** (membership piece 3 of 3: several branches per person, leaving, removal, company closure, account deletion) | ✅ complete (Tasks 1–5) |
-| Requests | **Requests & review** (declining a join request · the business registration certificate with the admin's review and refusal · changing your phone number) | ✅ 2 of 3 (phone number next) |
+| Requests | **Requests & review** (declining a join request · the business registration certificate with the admin's review and refusal · changing your phone number) | ✅ complete (3 of 3) |
 
-## Where we are right now — The business registration certificate (사업자등록증): complete (2026-12-02)
+## Where we are right now — Changing your phone number: complete (2026-12-06)
+
+Spec `docs/superpowers/specs/2026-12-03-changing-phone-number-design.md`, plan `docs/superpowers/plans/2026-12-03-changing-phone-number.md` (4 tasks, native execution). **Third of three** pieces the user picked (decline → certificate → phone number); the requests & review track is complete.
+
+- **Task 1** (`6a6d94c`), **email codes carry a purpose; a password sign-up proves its email:**
+  - `POST /auth/email/start` and `confirm` take a **`purpose`**: `SIGNUP`, `ADD_PASSWORD`, `CONTACT_EMAIL`, `RESET_PASSWORD`. A code of one purpose can't be spent on another. The 60-second wait is per address **and purpose**; the daily cap (10) is per address.
+  - `SIGNUP`/`ADD_PASSWORD` for an address that's already a password login → 409 `Email already registered`, checked before the wait. A `RESET_PASSWORD` code goes only to a proven password login, but the row is stored either way, so every address answers the same.
+  - **A password sign-up needs `credentials.emailVerificationToken`** (a `SIGNUP` code); its login is stored `emailVerified: true`.
+  - Migration `20261203162255_phone_changes` (hand-edited `purpose` backfill): the purpose enum, `CHANGE_PHONE`, `email_lookups`.
+- **Task 2** (`0473387`), **recovery without the phone:**
+  - **`POST /auth/find-email { phone }`** (replaces `find-id`; no proof) → `{ emailHint }` (`ki*****@g****.com`), or `null` for a social-only account (its providers aren't named), or 404; an alert email (`account.emailLookedUp`, email only) to that inbox; 5 lookups per number per rolling 24 h, unknown numbers included (429).
+  - **`POST /auth/reset-password { email, emailVerificationToken, newPassword }`**: a `RESET_PASSWORD` code; only a proven password login can be reset; no such login → the same 400 as a bad code, after the commit.
+  - `POST /auth/phone/start` refuses `FIND_ID` and `RESET_PASSWORD` (they stay in the enum for old rows).
+  - The one-off e2e 401s were the harness: every suite now listens on its own 127.0.0.1 port (`app.listen(0, '127.0.0.1')`).
+- **Task 3** (`6b1f532`), **"prove it's you" before changing login methods:** `OwnerProofService.prove(accountId, proof)` (exported by `SocialAuthModule`): `{ type: 'password', password }` or `{ type: 'social', provider, credential, nonce? }`, a fresh sign-in with a login the account **already** has. Linking a provider, adding a password and unlinking each require `proof` first (the unlink `DELETE` takes a body).
+- **Task 4**, **`PUT /me/phone { phone, phoneVerificationToken, proof }`** (`PhoneChangeModule`, an `@AccountRoute()`, the admin too) → 200 with a new session for this device:
+  - the proof outside; one transaction: lock the account → the same number → 400 `This is already your phone number` → spend the `CHANGE_PHONE` proof of the new number → **claim** the new number (409 `Phone already registered`) → release the old → write it → end every session. After the commit, `account.phoneChanged` (email + push), then the new session.
+  - `phone/start` accepts `CHANGE_PHONE` (409 for a number someone holds, like `SIGNUP`).
+  - **`phone_claims`** (the user's pick over an advisory lock): one row per live account's number, claimed with `createMany({ skipDuplicates })`; sign-up claims, a change claims and releases, deletion releases. It replaces `UQ_accounts_phone` (now the plain `IDX_accounts_phone`): two unique rules on numbers could deadlock. Migration `20261206020717_phone_claims` (hand-added backfill: a claim for every live account).
+  - **Refresh tokens record why they ended** (`revoked_reason`: `ROTATED` | `LOGGED_OUT` | `SIGNED_OUT`; the user's pick after the e2e caught it). Only a `ROTATED` token coming back sets off reuse detection; after a logout, a password reset or a number change, an old device gets a plain 401 `Invalid refresh token` and the new session survives. A row without a reason counts as `ROTATED`. Migration `20261206121331_refresh_token_revoked_reason`.
+  - **The seed no longer overwrites the admin's number:** `SEED_ADMIN_PHONE` only seeds a new admin (with its claim); an existing admin logs `phone unchanged (the app owns it)`.
+- **Breaking changes:** password sign-up's email code; `purpose` on email start/confirm; `find-id` → `find-email`; reset-password's body; `phone/start`'s purposes; `proof` on the three login-method endpoints; an old refresh token after logout, reset or a number change answers `Invalid refresh token` (not `Refresh token reuse detected`).
+- **Deploy:** the three migrations (`phone_changes`, `phone_claims`, `refresh_token_revoked_reason`). No new permissions; `npm run seed` is harmless.
+- **1619 unit tests green (106 suites) + 385 e2e green (19 suites)** — both **measured** 2026-12-06 (`Tests: 385 passed, 385 total`, on a database rebuilt from all 36 migrations).
+
+**Next:** offer the `/phase-blog` for this piece; then the user's choice. From the spec's "Built for later": identity verification (PASS/NICE/KCB) with CI, recycled numbers, the admin restoring an account by hand, request throttling (login, find-email, the proof's password).
+
+## The business registration certificate (사업자등록증): complete (2026-12-02)
 
 Spec `docs/superpowers/specs/2026-11-30-company-certificate-design.md`, plan `docs/superpowers/plans/2026-11-30-company-certificate.md` (3 tasks, native execution). **Second of three** pieces the user picked (decline → certificate → phone number).
 
@@ -51,7 +78,7 @@ Spec `docs/superpowers/specs/2026-11-30-company-certificate-design.md`, plan `do
 - **Deploy:** the migration, then **`npm run seed`** (the `companies.refuse` row; without it the admin gets 403 on refuse).
 - **1501 unit tests green (100 suites) + 357 e2e green (18 suites)** — both **measured** 2026-12-02 (`Tests: 357 passed, 357 total`, on a database rebuilt from all 33 migrations).
 
-**Next:** changing your phone number, the third piece. Starts with brainstorming → spec → plan.
+**Next (at the time):** changing your phone number; built, see the section above.
 
 ## Declining a join request: complete (2026-11-30)
 
@@ -322,18 +349,19 @@ Orders → audits → purchase reservations → cross-cutting concerns → Redis
 ## Resume on a new machine
 The DB, secrets, and generated client are **not** in the repo. After `git pull`:
 1. `npm install`
-2. Recreate the gitignored env files (copy from the other laptop): **`.env`** and **`.env.test`** (both carry `SEED_ADMIN_EMAIL`, `SEED_ADMIN_PASSWORD` and `SEED_ADMIN_PHONE` (the admin's own mobile; required since 2026-11-29), the `MINIO_*` + `S3_*` block, `PHONE_VERIFIER`, `PUSH_SENDER`, `SOCIAL_VERIFIER`, `LOGIN_TOKEN_ENCRYPTION_KEY` (32 bytes base64), `VERIFICATION_CODE_SECRET`; with `SOCIAL_VERIFIER=real`, the ten provider vars and the Apple `.p8` file, which is git-ignored). `DATABASE_URL` must **not** include `sslmode=require` for the local container. Keep each file's `MINIO_ROOT_PASSWORD` and `S3_SECRET_KEY` equal — a mismatch triggers `SignatureDoesNotMatch` on boot.
-3. `docker compose up -d` (postgres + redis + **minio** + **mailpit** — MinIO console at `localhost:${MINIO_CONSOLE_PORT}`, Mailpit inbox at `localhost:${MAILPIT_UI_PORT}`). The app and **every** e2e suite need Redis up (BullMQ connects at boot).
+2. Recreate the gitignored env files (copy from the other laptop): **`.env`** and **`.env.test`** (both carry `SEED_ADMIN_EMAIL`, `SEED_ADMIN_PASSWORD` and `SEED_ADMIN_PHONE` (a new admin's mobile; required since 2026-11-29; since 2026-12-06 it only seeds a new admin, and an existing admin keeps the number the app gave it), the `MINIO_*` + `S3_*` block, `PHONE_VERIFIER`, `PUSH_SENDER`, `SOCIAL_VERIFIER`, `LOGIN_TOKEN_ENCRYPTION_KEY` (32 bytes base64), `VERIFICATION_CODE_SECRET`; with `SOCIAL_VERIFIER=real`, the ten provider vars and the Apple `.p8` file, which is git-ignored). `DATABASE_URL` must **not** include `sslmode=require` for the local container. Keep each file's `MINIO_ROOT_PASSWORD` and `S3_SECRET_KEY` equal — a mismatch triggers `SignatureDoesNotMatch` on boot.
+3. `docker compose up -d` (postgres + redis + **minio** + **mailpit** — MinIO console at `localhost:${MINIO_CONSOLE_PORT}`, Mailpit inbox at `localhost:${MAILPIT_UI_PORT}`). The app and **every** e2e suite need Redis up (BullMQ connects at boot), and every suite that signs up with a password needs Mailpit (sign-up reads an email code).
 4. `npx prisma generate` (client generates into `src/generated/prisma`, which is gitignored)
 5. `npx prisma migrate deploy` then `npm run seed` (or `npx prisma migrate reset --force` which also seeds via `prisma/seed.ts`). **An existing database whose admin has no phone yet** (anything seeded before 2026-11-29): `20261129131220_accounts_phone_required` fails on the NULL and changes nothing. If the database is otherwise up to date, run `npm run seed` first, then `migrate deploy`. If it's further behind, `migrate deploy` applies the older migrations and stops at this one, marked failed; then `npx prisma migrate resolve --rolled-back 20261129131220_accounts_phone_required`, `npm run seed` (the admin gets its phone), check `SELECT count(*) FROM accounts WHERE phone IS NULL` is 0, and `migrate deploy` again.
-6. `npm test` (unit — 1501 green across 100 suites) and `npm run test:e2e` (18 suites, incl. uploads, CSV·xlsx import/export, notifications via Mailpit, phone verification, account recovery, push, social login, members, accounts and leaving)
+6. `npm test` (unit — 1619 green across 106 suites) and `npm run test:e2e` (19 suites, incl. uploads, CSV·xlsx import/export, notifications via Mailpit, phone verification, account recovery, push, social login, members, accounts, leaving and the phone change)
 
-Latest migration: `prisma/migrations/20261130134945_company_certificates`. The seed also adds new permissions (e.g. `companies.refuse`), so run `npm run seed` after every pull that changes `prisma/seed.ts`. **Keep the `prisma` CLI + `@prisma/client` + `@prisma/adapter-pg` all on the same major (v7); don't bump to the v8 RC.**
+Latest migration: `prisma/migrations/20261206121331_refresh_token_revoked_reason`. (`20261206020717_phone_claims` gives every existing live account its claim, so `migrate deploy` is enough on an older database.) The seed also adds new permissions (e.g. `companies.refuse`), so run `npm run seed` after every pull that changes `prisma/seed.ts`. **Keep the `prisma` CLI + `@prisma/client` + `@prisma/adapter-pg` all on the same major (v7); don't bump to the v8 RC.**
 
 ⚠️ **A dev database from before the roles & branches track** (e.g. the other laptop's): `20261107182006_branch_managers` drops `company_stores.manager_user_id` **without copying it** (only this machine's database was checked, and it had no manager links). Before `migrate deploy` there, note each corner's manager, then put them back with `POST /profiles/:id/branches { cornerId }` (the old `PUT /users/:id/branch` is gone).
 
 ## Key references in-repo
-- `docs/superpowers/specs/2026-11-30-company-certificate-design.md` + `docs/superpowers/plans/2026-11-30-company-certificate.md` — the business registration certificate (latest)
+- `docs/superpowers/specs/2026-12-03-changing-phone-number-design.md` + `docs/superpowers/plans/2026-12-03-changing-phone-number.md` — changing your phone number (latest)
+- `docs/superpowers/specs/2026-11-30-company-certificate-design.md` + `docs/superpowers/plans/2026-11-30-company-certificate.md` — the business registration certificate
 - `docs/superpowers/specs/2026-11-30-declining-join-requests-design.md` + `docs/superpowers/plans/2026-11-30-declining-join-requests.md` — declining a join request
 - `docs/superpowers/specs/2026-11-26-admin-phone-design.md` + `docs/superpowers/plans/2026-11-26-admin-phone.md` — the platform admin's phone
 - `docs/superpowers/specs/2026-11-19-many-branches-and-leaving-design.md` + `docs/superpowers/plans/2026-11-19-many-branches-and-leaving.md` — many branches & leaving, membership piece 3

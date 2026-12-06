@@ -31,21 +31,53 @@ export class AccountsService {
   ) {}
 
   /**
-   * Inside the caller's transaction: a new account for this phone. The
-   * insert asks "unless a live account has it" (ON CONFLICT DO NOTHING on
-   * UQ_accounts_phone), so two signups with one phone at the same moment
-   * give one account. null = taken; the caller decides it means 409.
+   * Inside the caller's transaction: a new account for this phone. Whether
+   * the number is free is decided by claimPhone, right after (phone_claims
+   * is the one rule for numbers).
    */
   async createAccount(
     transaction: Prisma.TransactionClient,
     phone: string,
-  ): Promise<string | null> {
-    const [created] = await transaction.account.createManyAndReturn({
-      data: [{ phone: phone }],
-      skipDuplicates: true,
+  ): Promise<string> {
+    const created = await transaction.account.create({
+      data: { phone: phone },
       select: { id: true },
     });
-    return created?.id ?? null;
+    return created.id;
+  }
+
+  /**
+   * Inside the caller's transaction: this number is now the account's. The
+   * insert asks "unless someone holds it" (ON CONFLICT DO NOTHING on the
+   * number, phone_claims' key): a request claiming the same number at the
+   * same moment waits for this transaction, then inserts nothing. false =
+   * taken; the caller decides it means 409.
+   */
+  async claimPhone(
+    transaction: Prisma.TransactionClient,
+    accountId: string,
+    phone: string,
+  ): Promise<boolean> {
+    const claimed = await transaction.phoneClaim.createMany({
+      data: [{ phone: phone, accountId: accountId }],
+      skipDuplicates: true,
+    });
+    return claimed.count === 1;
+  }
+
+  /**
+   * Inside the caller's transaction: the account lets go of this number
+   * (a change, or the account's deletion), so someone else may claim it.
+   * Only its own claim: the account id is part of the condition.
+   */
+  async releasePhone(
+    transaction: Prisma.TransactionClient,
+    accountId: string,
+    phone: string,
+  ): Promise<void> {
+    await transaction.phoneClaim.deleteMany({
+      where: { phone: phone, accountId: accountId },
+    });
   }
 
   /**

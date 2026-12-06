@@ -22,13 +22,14 @@ export function testPhones(suiteNumber: number): () => string {
 /**
  * The whole OCTOMO flow for one phone, as a test: start → "the user texts
  * the code" (the fake verifier records it) → confirm. Returns the token
- * that signup (SIGNUP) or account deletion (DELETE_ACCOUNT) consumes
- * (find-email takes no proof, and resets prove the email instead).
+ * that signup (SIGNUP), a number change (CHANGE_PHONE) or account deletion
+ * (DELETE_ACCOUNT) consumes (find-email takes no proof, and resets prove
+ * the email instead).
  */
 export async function verifiedPhoneToken(
   app: INestApplication,
   phone: string,
-  purpose: 'SIGNUP' | 'DELETE_ACCOUNT' = 'SIGNUP',
+  purpose: 'SIGNUP' | 'CHANGE_PHONE' | 'DELETE_ACCOUNT' = 'SIGNUP',
 ): Promise<string> {
   const http = app.getHttpServer();
   const started = await request(http)

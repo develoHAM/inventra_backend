@@ -1,4 +1,5 @@
 import { AccountsService } from './accounts.service';
+import type { Prisma } from '../generated/prisma/client';
 import {
   MembershipChangeReason,
   ProfileStatus,
@@ -7,8 +8,13 @@ import {
 describe('AccountsService', () => {
   let service: AccountsService;
   let prisma: { profile: { findFirst: jest.Mock; findMany: jest.Mock } };
-  let transaction: { account: { createManyAndReturn: jest.Mock } };
+  let transaction: {
+    account: { create: jest.Mock };
+    phoneClaim: { createMany: jest.Mock; deleteMany: jest.Mock };
+  };
   let storage: { presignGetUrl: jest.Mock };
+  /** The mock transaction, typed as the client the service expects. */
+  const client = () => transaction as unknown as Prisma.TransactionClient;
 
   /** A profile as findProfileToOpen selects it. */
   const profile = (id: string, changes: Record<string, unknown> = {}) => ({
@@ -28,7 +34,11 @@ describe('AccountsService', () => {
     };
     transaction = {
       account: {
-        createManyAndReturn: jest.fn().mockResolvedValue([{ id: 'account-1' }]),
+        create: jest.fn().mockResolvedValue({ id: 'account-1' }),
+      },
+      phoneClaim: {
+        createMany: jest.fn().mockResolvedValue({ count: 1 }),
+        deleteMany: jest.fn().mockResolvedValue({ count: 1 }),
       },
     };
     storage = {
@@ -42,24 +52,46 @@ describe('AccountsService', () => {
   });
 
   describe('createAccount', () => {
-    it('inserts the account with ON CONFLICT DO NOTHING and returns its id', async () => {
+    it('inserts the account and returns its id (the number is claimed separately: phone_claims decides)', async () => {
       await expect(
-        service.createAccount(transaction as any, '01012345678'),
+        service.createAccount(client(), '01012345678'),
       ).resolves.toBe('account-1');
 
-      expect(transaction.account.createManyAndReturn).toHaveBeenCalledWith({
-        data: [{ phone: '01012345678' }],
-        skipDuplicates: true,
+      expect(transaction.account.create).toHaveBeenCalledWith({
+        data: { phone: '01012345678' },
         select: { id: true },
       });
     });
+  });
 
-    it('the phone already belongs to a live account (nothing inserted) → null, for the caller to answer 409', async () => {
-      transaction.account.createManyAndReturn.mockResolvedValue([]);
+  describe('claimPhone', () => {
+    it('inserts the claim with ON CONFLICT DO NOTHING: one row in → true', async () => {
+      await expect(
+        service.claimPhone(client(), 'account-1', '01012345678'),
+      ).resolves.toBe(true);
+
+      expect(transaction.phoneClaim.createMany).toHaveBeenCalledWith({
+        data: [{ phone: '01012345678', accountId: 'account-1' }],
+        skipDuplicates: true,
+      });
+    });
+
+    it('another live account holds the number (nothing inserted) → false, for the caller to answer 409', async () => {
+      transaction.phoneClaim.createMany.mockResolvedValue({ count: 0 });
 
       await expect(
-        service.createAccount(transaction as any, '01012345678'),
-      ).resolves.toBeNull();
+        service.claimPhone(client(), 'account-1', '01012345678'),
+      ).resolves.toBe(false);
+    });
+  });
+
+  describe('releasePhone', () => {
+    it("deletes this account's claim on that number, and only its own", async () => {
+      await service.releasePhone(client(), 'account-1', '01012345678');
+
+      expect(transaction.phoneClaim.deleteMany).toHaveBeenCalledWith({
+        where: { phone: '01012345678', accountId: 'account-1' },
+      });
     });
   });
 

@@ -261,8 +261,8 @@ async function main() {
   if (!email || !password) {
     throw new Error('SEED_ADMIN_EMAIL and SEED_ADMIN_PASSWORD must be set');
   }
-  // The admin's own mobile (find-ID and password reset use it), checked and
-  // stored exactly as signup's: digits only, 010 + 8 digits.
+  // A new admin's mobile (find-email and the phone proofs use it), checked
+  // and stored exactly as signup's: digits only, 010 + 8 digits.
   const phone = normalizePhone(process.env.SEED_ADMIN_PHONE);
   if (typeof phone !== 'string' || !KOREAN_MOBILE_PATTERN.test(phone)) {
     throw new Error(
@@ -277,47 +277,30 @@ async function main() {
     where: { email, method: 'local' },
   });
 
-  // One live account per phone (UQ_accounts_phone): refuse a number another
-  // live account holds, before writing anything. A deleted account has freed
-  // its number, and the admin's own account doesn't count.
-  const holder = await prisma.account.findFirst({
-    where: existing
-      ? { phone: phone, deletedAt: null, id: { not: existing.accountId } }
-      : { phone: phone, deletedAt: null },
-    select: { id: true },
-  });
-  if (holder) {
-    throw new Error('SEED_ADMIN_PHONE is already used by another account');
-  }
-
   if (existing) {
-    // Compared here, not in a where: the admin's phone may still be NULL,
-    // and in SQL `NULL <> '010…'` isn't true, so { phone: { not: phone } }
-    // would match nothing for exactly the admin being fixed.
-    const adminAccount = await prisma.account.findUniqueOrThrow({
-      where: { id: existing.accountId },
-      select: { phone: true },
-    });
-    if (adminAccount.phone === phone) {
-      console.log(
-        `Platform admin already exists (${email}) — phone unchanged.`,
-      );
-    } else {
-      await prisma.account.update({
-        where: { id: existing.accountId },
-        data: { phone: phone },
-      });
-      console.log(
-        `Platform admin already exists (${email}) — phone set from SEED_ADMIN_PHONE.`,
-      );
-    }
+    // The admin changes its number in the app (PUT /me/phone) like anyone
+    // else: SEED_ADMIN_PHONE only seeds a NEW admin, it never overwrites.
+    console.log(
+      `Platform admin already exists (${email}) — phone unchanged (the app owns it).`,
+    );
   } else {
+    // One live account per number (phone_claims): refuse a number someone
+    // holds, before writing anything. A deleted account has released its own.
+    const holder = await prisma.phoneClaim.findUnique({
+      where: { phone: phone },
+      select: { accountId: true },
+    });
+    if (holder) {
+      throw new Error('SEED_ADMIN_PHONE is already used by another account');
+    }
+
     const passwordHash = await argon2.hash(password);
-    // The sign-in (its phone from SEED_ADMIN_PHONE) with its password login,
-    // and its company-less ADMIN profile.
+    // The sign-in (its phone from SEED_ADMIN_PHONE, claimed) with its
+    // password login, and its company-less ADMIN profile.
     await prisma.account.create({
       data: {
         phone: phone,
+        phoneClaims: { create: { phone: phone } },
         loginMethods: {
           create: {
             method: 'local',

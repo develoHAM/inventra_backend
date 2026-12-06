@@ -21,6 +21,7 @@ import type {
   StockBelowTargetEvent,
   AccountEmailLookedUpEvent,
   AccountPasswordResetEvent,
+  AccountPhoneChangedEvent,
 } from './notification-events';
 
 /**
@@ -375,6 +376,19 @@ export class NotificationsListener {
         cornerId: placement.companyStoreId,
         placementId: String(event.placementId),
       },
+    });
+  }
+
+  @OnEvent(NotificationEvent.ACCOUNT_PHONE_CHANGED)
+  async handleAccountPhoneChanged(
+    event: AccountPhoneChangedEvent,
+  ): Promise<void> {
+    // About the sign-in, like a password reset: its password-login email and
+    // every device it has. Nobody is excluded (the owner should hear of it).
+    await this.notifications.notifyAccount({
+      accountId: event.accountId,
+      eventType: NotificationEvent.ACCOUNT_PHONE_CHANGED,
+      message: notificationTemplates.phoneChanged(),
     });
   }
 

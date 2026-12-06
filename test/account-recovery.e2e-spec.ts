@@ -244,16 +244,29 @@ describe('Account recovery (e2e)', () => {
       await resetPassword({ emailVerificationToken: resetToken }).expect(400);
     });
 
+    // the session the owner opens with the new password
+    let newRefreshToken: string;
+
     it('the old password stops working; the new one works', async () => {
       await login(ownerEmail, oldPassword).expect(401);
-      await login(ownerEmail, newPassword).expect(201);
+      newRefreshToken = (
+        (await login(ownerEmail, newPassword).expect(201)).body as {
+          refreshToken: string;
+        }
+      ).refreshToken;
     });
 
-    it('every earlier session is logged out (old refresh token → 401)', async () => {
-      await request(http)
+    it('every earlier session is logged out: an old device gets a plain 401, and the new session survives it', async () => {
+      const stale = await request(http)
         .post('/auth/refresh')
         .send({ refreshToken: oldRefreshToken })
         .expect(401);
+      // SIGNED_OUT, not ROTATED: not mistaken for a copied token
+      expect((stale.body as MessageBody).message).toBe('Invalid refresh token');
+      await request(http)
+        .post('/auth/refresh')
+        .send({ refreshToken: newRefreshToken })
+        .expect(201);
     });
 
     it('the owner is emailed "password changed" through the queue', async () => {

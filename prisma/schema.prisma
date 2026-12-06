@@ -81,10 +81,27 @@ model Account {
   refreshTokens RefreshToken[]
   deviceTokens  DeviceToken[]
   companyJoinAttempts CompanyJoinAttempt[]
+  phoneClaims   PhoneClaim[]
 
-  // one live account per phone; a deleted account frees its number
-  @@unique([phone], map: "UQ_accounts_phone", where: raw("(deleted_at IS NULL)"))
+  // Lookups by number (live accounts only). Not unique: phone_claims is the
+  // one rule for "one live account per number"; two unique rules on numbers
+  // could deadlock a change against a sign-up.
+  @@index([phone], map: "IDX_accounts_phone", where: raw("(deleted_at IS NULL)"))
   @@map("accounts")
+}
+
+/// Who holds each number: one row per LIVE account's phone. Claiming a number
+/// is an insert that skips duplicates (count 0 → already taken); a change
+/// releases the old number, and deleting the account releases its own.
+model PhoneClaim {
+  phone     String   @id @db.VarChar(20)
+  accountId String   @map("account_id") @db.Uuid
+  createdAt DateTime @default(now()) @map("created_at") @db.Timestamptz(6)
+
+  account Account @relation(fields: [accountId], references: [id])
+
+  @@index([accountId], map: "IDX_phone_claims_account")
+  @@map("phone_claims")
 }
 
 /// A company profile: a person's name, photo, contact email, role, branch and
@@ -240,6 +257,9 @@ model RefreshToken {
   tokenHash String    @unique(map: "UQ_refresh_tokens_token_hash") @map("token_hash") @db.Text
   expiresAt DateTime  @map("expires_at") @db.Timestamptz(6)
   revokedAt DateTime? @map("revoked_at") @db.Timestamptz(6)
+  // why it ended: only a ROTATED token coming back is a copy (reuse
+  // detection); null on rows revoked before reasons (treated as ROTATED)
+  revokedReason RefreshTokenRevokedReason? @map("revoked_reason")
   createdAt DateTime  @default(now()) @map("created_at") @db.Timestamptz(6)
 
   account Account @relation(fields: [accountId], references: [id])
@@ -401,7 +421,7 @@ model ProfileBranch {
 
   // One live assignment per person per branch; ended ones may repeat, so
   // someone can leave a branch and come back. Written as Postgres stores
-  // the condition (see UQ_accounts_phone).
+  // the condition (see IDX_accounts_phone).
   @@unique([profileId, companyStoreId], map: "UQ_profile_branches_profile_branch", where: raw("(deleted_at IS NULL)"))
   @@index([companyStoreId], map: "IDX_profile_branches_branch") // who works in this branch
   @@map("profile_branches")
@@ -803,6 +823,15 @@ enum EmailVerificationPurpose {
   RESET_PASSWORD // the login email of a password reset
 
   @@map("email_verification_purpose")
+}
+
+/// Why a refresh token stopped working.
+enum RefreshTokenRevokedReason {
+  ROTATED // exchanged for a new one (refresh, switch): coming back = a copy
+  LOGGED_OUT // that device signed out
+  SIGNED_OUT // everyone, on purpose: a password reset, a number change, the account's deletion, the reuse alarm
+
+  @@map("refresh_token_revoked_reason")
 }
 
 model EmailVerification {

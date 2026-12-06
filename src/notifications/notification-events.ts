@@ -16,6 +16,7 @@ export const NotificationEvent = {
   STOCK_BELOW_TARGET: 'stock.belowTarget',
   ACCOUNT_PASSWORD_RESET: 'account.passwordReset',
   ACCOUNT_EMAIL_LOOKED_UP: 'account.emailLookedUp',
+  ACCOUNT_PHONE_CHANGED: 'account.phoneChanged',
 } as const;
 
 export interface CompanyApprovedEvent {
@@ -104,6 +105,11 @@ export interface AccountPasswordResetEvent {
 
 /** Someone typed this account's number into find-email: alert its password-login inbox. */
 export interface AccountEmailLookedUpEvent {
+  accountId: string;
+}
+
+/** The account's number changed (every other device signed out): alert its email and devices. */
+export interface AccountPhoneChangedEvent {
   accountId: string;
 }
 

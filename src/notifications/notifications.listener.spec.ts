@@ -393,6 +393,26 @@ describe('NotificationsListener', () => {
     });
   });
 
+  describe('account.phoneChanged', () => {
+    it('notifies the ACCOUNT (its password-login email and every device): the change alert', async () => {
+      await listener.handleAccountPhoneChanged({ accountId: 'account-1' });
+
+      expect(notifications.notifyAccount).toHaveBeenCalledWith({
+        accountId: 'account-1',
+        eventType: NotificationEvent.ACCOUNT_PHONE_CHANGED,
+        message: notificationTemplates.phoneChanged(),
+      });
+      expect(notifications.notifyProfiles).not.toHaveBeenCalled();
+    });
+
+    it('the alert copy, exactly', () => {
+      expect(notificationTemplates.phoneChanged()).toEqual({
+        subject: '[Inventra] 전화번호가 변경되었습니다',
+        body: '계정의 전화번호가 변경되었고, 다른 모든 기기에서 로그아웃되었습니다. 본인이 변경하지 않았다면 즉시 비밀번호를 재설정하고 회사 관리자에게 알려 주세요.',
+      });
+    });
+  });
+
   describe('notificationTemplates.passwordReset', () => {
     it('has a subject and tells the user what to do if it was not them', () => {
       const message = notificationTemplates.passwordReset();

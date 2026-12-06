@@ -8,9 +8,9 @@
 - Task 1 is the one migration (email-code purposes, `CHANGE_PHONE`, `email_lookups`), email codes that carry a purpose, and a password sign-up that proves its email.
 - Task 2 rebuilds recovery: `POST /auth/find-email` replaces `find-id`, and `POST /auth/reset-password` takes an email code.
 - Task 3 adds the shared "prove it's you" check and requires it on linking, adding a password and unlinking.
-- Task 4 adds `PUT /me/phone` in a module of its own, the number lock, the seed change, then the docs.
+- Task 4 adds `PUT /me/phone` in a module of its own, the number claims (`phone_claims`, a second migration; the user's pick over an advisory lock, 2026-12-06), the seed change, then the docs.
 
-**Tech Stack:** NestJS 11 · Prisma 7 (one raw statement: `pg_advisory_xact_lock`) · PostgreSQL · class-transformer type functions for the `proof` variants · Jest + supertest · Mailpit.
+**Tech Stack:** NestJS 11 · Prisma 7 (no raw SQL) · PostgreSQL · class-transformer type functions for the `proof` variants · Jest + supertest · Mailpit.
 
 **Spec:** `docs/superpowers/specs/2026-12-03-changing-phone-number-design.md`
 
@@ -256,7 +256,21 @@
 - [ ] **Step 5 (human):** the e2e. Expected: all green.
 - [ ] **Step 6:** Commit and push: `feat(social-auth)!: prove it's you before changing login methods`.
 
-### Task 4: Changing your number; the number lock; the seed; the docs
+### Task 4: Changing your number; the number claims; the seed; the docs — ✅ done (unit 1619, e2e 385, measured 2026-12-06)
+
+**As built:**
+- **Two migrations, both applied by the user:**
+  - `20261206020717_phone_claims` (Prisma's SQL, plus the hand-added backfill `INSERT … SELECT phone, id FROM accounts WHERE deleted_at IS NULL`);
+  - `20261206121331_refresh_token_revoked_reason` (the enum and a nullable column, no edit).
+- **e2e run 1 → 384/385** (`phone-change`: the new session's refresh → 401). Reuse detection treated the old, force-revoked token as a copy. Fixed by the session reasons (spec Approach 8, the user's pick B). Run 2 ran before the new migration existed and isn't counted. Run 3 → 385/385.
+- **`createAccount`** is a plain insert returning `string`; `claimPhone` decides.
+- **The seed's "existing admin without a phone" branch is dropped** (a ruling: unreachable since the phone became required).
+- **The e2e's admin test has an `afterAll` safety net** that restores the admin's number and claim, since every suite shares the seeded admin.
+- **Reasons in tests:** the suite-level `any` (`prisma` in `auth.service.spec`, `http` in `auth.e2e`) gets typed handles in new lines only (`ANY_DATE`, `refreshTokens()`, `typedServer()`).
+
+> **Amended 2026-12-06 (the user's decision):** the number lock (`pg_advisory_xact_lock`) is replaced by a `phone_claims` table (spec, Approach 7). This adds a migration, a human step, and drops `UQ_accounts_phone`.
+>
+> **Amended again 2026-12-06 (the user's decision, spec Approach 8):** each revoked refresh token records why (`RefreshTokenRevokedReason`: `ROTATED`, `LOGGED_OUT`, `SIGNED_OUT`; a third migration, human). Only a `ROTATED` token coming back sets off reuse detection; rotation and switch write `ROTATED`, logout `LOGGED_OUT`, password reset / number change / deletion / the alarm `SIGNED_OUT`; a row without a reason counts as `ROTATED`. Tests: each writer's reason; `findLiveSession`'s three cases plus the legacy null; e2e: after a change or a reset, an old device's refresh → 401 `Invalid refresh token` and the new session still refreshes; after a logout, the logged-out token → 401 and the other session survives.
 
 **Files:**
 - Create:
@@ -268,8 +282,11 @@
   - `test/phone-change.e2e-spec.ts` (phone suite 19).
 - Modify:
   - `src/app.module.ts`;
-  - `src/accounts/accounts.service.ts` (`lockPhone`);
-  - `src/auth/auth.service.ts` (sign-up takes the lock);
+  - `prisma/schema.prisma`: `model PhoneClaim { phone @id VarChar(20), accountId uuid FK, createdAt; @@index([accountId], map: "IDX_phone_claims_account"); @@map("phone_claims") }`; `Account.phoneClaims`; `UQ_accounts_phone` → `@@index([phone], map: "IDX_accounts_phone", where: raw("(deleted_at IS NULL)"))`;
+  - a new migration `<timestamp>_phone_claims` (hand-edited: the backfill `INSERT … SELECT phone, id FROM accounts WHERE deleted_at IS NULL`);
+  - `src/accounts/accounts.service.ts` (`createAccount` a plain insert; `claimPhone`, `releasePhone`);
+  - `src/auth/auth.service.ts` (sign-up claims its number);
+  - `src/account-deletion/account-deletion.service.ts` (deletion releases it);
   - `src/phone-verification/dto/start-verification.dto.ts` and `phone-verification.service.ts` (`CHANGE_PHONE`, and its 409 like `SIGNUP`);
   - notifications: `ACCOUNT_PHONE_CHANGED: 'account.phoneChanged'`, `AccountPhoneChangedEvent { accountId }`, email + push, `phoneChanged()`, the listener;
   - `prisma/seed.ts`;
@@ -278,7 +295,9 @@
 **Interfaces:**
 - Consumes: `OwnerProofService.prove` and `OwnerProofType()` (Task 3); `PhoneVerificationService.consume`; `AuthService.startSession(accountId, profile)`; `AccountsService.findProfileToOpen(accountId, preferredProfileId)`.
 - Produces:
-  - `AccountsService.lockPhone(transaction: Prisma.TransactionClient, phone: string): Promise<void>`, one statement: ``transaction.$executeRaw`SELECT pg_advisory_xact_lock(hashtext(${'accounts.phone:' + phone}))` ``;
+  - `AccountsService.createAccount(transaction, phone): Promise<string>` (no unique rule left to skip on);
+  - `AccountsService.claimPhone(transaction: Prisma.TransactionClient, accountId: string, phone: string): Promise<boolean>`: `phoneClaim.createMany({ data: [{ phone, accountId }], skipDuplicates: true })`, `count === 1`;
+  - `AccountsService.releasePhone(transaction: Prisma.TransactionClient, accountId: string, phone: string): Promise<void>`: `phoneClaim.deleteMany({ where: { phone, accountId } })`;
   - `PhoneChangeService.changePhone(account: AuthAccount, dto: ChangePhoneDto): Promise<SessionResponse>`;
   - `PUT /me/phone` → 200.
 
@@ -289,13 +308,15 @@
       - `account.updateManyAndReturn({ where: { id, deletedAt: null }, data: { updatedAt }, select: { phone } })`; `[]` → 401;
       - the same number → 400 `This is already your phone number`;
       - consume `{ token, phone: dto.phone, purpose: CHANGE_PHONE }`;
-      - `lockPhone(transaction, dto.phone)`;
-      - another live account with it → 409 `Phone already registered`;
+      - `claimPhone(transaction, accountId, dto.phone)` → `false` → 409 `Phone already registered`;
+      - `releasePhone(transaction, accountId, <the old number>)`;
       - the phone written;
       - live refresh tokens revoked;
     - after the commit, `account.phoneChanged`, then `startSession(accountId, findProfileToOpen(accountId, account.profileId))` returned;
     - any refusal → no event, no session.
-  - **Sign-up:** `lockPhone` runs inside its transaction before `createAccount`.
+  - **Sign-up:** `claimPhone` runs inside its transaction right after `createAccount`; `false` → 409 `Phone already registered`, nothing else written.
+  - **Deletion:** `releasePhone(transaction, accountId, <its number>)` inside its transaction.
+  - **`AccountsService`:** `createAccount` a plain create; `claimPhone`'s insert and its `true`/`false`; `releasePhone`'s delete.
   - **Phone start:** `CHANGE_PHONE` is accepted; with a number a live account holds → 409.
   - **The route:** `PUT`, `phone`, `@AccountRoute()`, `@CurrentAccount()` passed.
   - **The module:** wiring spec (the real module graph, database, storage and queue swapped out).
@@ -307,10 +328,12 @@
     - a wrong password → 400, the number unchanged;
     - a number another account holds → 409, both at `phone/start` and at the change (with a token from before that account took it);
     - `DELETE /me` afterwards needs a proof of the **new** number; one of the old → 400;
-    - a change and a sign-up of one number at once (`Promise.all`) → exactly one succeeds, the other 409, never 500;
+    - a change and a sign-up of one number at once (`Promise.all`) → exactly one succeeds, the other 409, never 500, and exactly one claim on the number;
+    - the claims follow the account: after a change the new number is claimed and the old released; after `DELETE /me`, none;
     - the seeded admin changes its number with its password, `GET /auth/me` still opens its ADMIN profile, then it changes back (Review Focus 4).
 - [ ] **Step 2:** Run `npx jest src/phone-change src/accounts src/auth src/phone-verification src/notifications`. Expected: FAIL.
-- [ ] **Step 3 (Claude): the code** to the interfaces. **The seed:** the existing-admin branch sets the phone only when it's missing (an older database), otherwise it logs `Platform admin already exists (<email>) — phone unchanged (the app owns it).`; the "already used by another account" check runs only before a write.
+- [ ] **Step 3 (Claude): the schema**, then `npx prisma generate`, then **the code** to the interfaces. **The seed:** creating the admin creates its claim; an existing admin is left alone and the log says `Platform admin already exists (<email>) — phone unchanged (the app owns it).`; the "already used by another account" check (against `phone_claims`) runs only before creating.
+- [ ] **Step 3b (human):** `npx prisma migrate dev --create-only --name phone_claims`; Claude adds the backfill and shows the whole file; then `npx prisma migrate dev`, and again: nothing to apply.
 - [ ] **Step 4:** `npm test`, `npm run build`, and lint on the changed files. Expected: PASS.
 - [ ] **Step 5 (Claude):** `npm run seed` against the dev database: the log says the phone is unchanged.
 - [ ] **Step 6 (human):** the e2e. Expected: all green.

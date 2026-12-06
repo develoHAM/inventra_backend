@@ -9,6 +9,7 @@ import { PrismaService } from '../prisma/prisma.service';
 import {
   PhoneVerificationPurpose,
   ProfileStatus,
+  RefreshTokenRevokedReason,
 } from '../generated/prisma/enums';
 import { PhoneVerificationService } from '../phone-verification/phone-verification.service';
 import { LeavingService } from '../profiles/leaving.service';
@@ -126,7 +127,10 @@ export class AccountDeletionService {
         // 5. Every session ends: no refresh token gets new access tokens.
         await transaction.refreshToken.updateMany({
           where: { accountId: account.accountId, revokedAt: null },
-          data: { revokedAt: now },
+          data: {
+            revokedAt: now,
+            revokedReason: RefreshTokenRevokedReason.SIGNED_OUT,
+          },
         });
 
         // 6. No more pushes to their phones.
@@ -134,9 +138,16 @@ export class AccountDeletionService {
           where: { accountId: account.accountId },
         });
 
-        // 7. The account itself. The guard reads deletedAt on every request,
-        // so each old access token is refused from now on, and
-        // UQ_accounts_phone counts live accounts only, so the phone is free.
+        // 7. Its number: the claim goes, so someone else may sign up with
+        // it (or move to it).
+        await this.accounts.releasePhone(
+          transaction,
+          account.accountId,
+          locked.phone,
+        );
+
+        // 8. The account itself. The guard reads deletedAt on every request,
+        // so each old access token is refused from now on.
         await transaction.account.update({
           where: { id: account.accountId },
           data: { deletedAt: now, lastProfileId: null },

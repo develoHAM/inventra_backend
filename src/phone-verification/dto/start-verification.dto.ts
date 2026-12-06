@@ -14,6 +14,7 @@ export class StartVerificationDto {
   // the enum but are refused: find-email needs no proof, resets prove the email.
   @IsIn([
     PhoneVerificationPurpose.SIGNUP,
+    PhoneVerificationPurpose.CHANGE_PHONE,
     PhoneVerificationPurpose.DELETE_ACCOUNT,
   ])
   purpose!: PhoneVerificationPurpose;

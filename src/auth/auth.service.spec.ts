@@ -12,8 +12,12 @@ import {
   EmailVerificationPurpose,
   PhoneVerificationPurpose,
   ProfileStatus,
+  RefreshTokenRevokedReason,
 } from '../generated/prisma/enums';
 import { NotificationEvent } from '../notifications/notification-events';
+
+/** "Some Date": the moment a row was stamped isn't what these tests check. */
+const ANY_DATE: unknown = expect.any(Date);
 
 describe('AuthService', () => {
   let service: AuthService;
@@ -36,6 +40,7 @@ describe('AuthService', () => {
   let signupTickets: { consume: jest.Mock };
   let accounts: {
     createAccount: jest.Mock;
+    claimPhone: jest.Mock;
     findProfileToOpen: jest.Mock;
     findOpenableProfile: jest.Mock;
     listCompanies: jest.Mock;
@@ -147,6 +152,7 @@ describe('AuthService', () => {
     signupTickets = { consume: jest.fn().mockResolvedValue(kakaoTicket) };
     accounts = {
       createAccount: jest.fn().mockResolvedValue('account-1'),
+      claimPhone: jest.fn().mockResolvedValue(true),
       findProfileToOpen: jest.fn().mockResolvedValue(openProfile()),
       findOpenableProfile: jest.fn().mockResolvedValue(openProfile()),
       listCompanies: jest.fn().mockResolvedValue(companies),
@@ -367,8 +373,24 @@ describe('AuthService', () => {
         expect(prisma.$transaction).not.toHaveBeenCalled();
       });
 
-      it('the phone got taken meanwhile (createAccount → null) → 409 thrown inside: no login method, no session', async () => {
-        accounts.createAccount.mockResolvedValue(null);
+      it('claims the number inside the transaction, right after the account exists (phone_claims decides)', async () => {
+        await service.signup(passwordSignup);
+
+        expect(accounts.claimPhone).toHaveBeenCalledWith(
+          tx,
+          'account-1',
+          '01055556666',
+        );
+        expect(accounts.createAccount.mock.invocationCallOrder[0]).toBeLessThan(
+          accounts.claimPhone.mock.invocationCallOrder[0],
+        );
+        expect(accounts.claimPhone.mock.invocationCallOrder[0]).toBeLessThan(
+          tx.accountLoginMethod.createMany.mock.invocationCallOrder[0],
+        );
+      });
+
+      it('the phone got taken meanwhile (the claim inserted nothing) → 409 thrown inside: no login method, no session', async () => {
+        accounts.claimPhone.mockResolvedValue(false);
 
         await expect(service.signup(passwordSignup as any)).rejects.toThrow(
           new ConflictException('Phone already registered'),
@@ -532,6 +554,7 @@ describe('AuthService', () => {
     accountId: 'account-1',
     profileId: 'profile-1',
     revokedAt: null,
+    revokedReason: null,
     expiresAt: new Date('2030-01-01T00:00:00Z'),
     account: { deletedAt: null, lastProfileId: 'profile-2' },
     ...changes,
@@ -539,6 +562,17 @@ describe('AuthService', () => {
 
   describe('refresh (rotation + reuse detection)', () => {
     const refreshDto = { refreshToken: 'refresh-token-string' };
+    /** The refresh-token mocks, typed (this suite's prisma is untyped). */
+    const refreshTokens = () =>
+      (
+        prisma as {
+          refreshToken: {
+            findUnique: jest.Mock;
+            updateMany: jest.Mock;
+            create: jest.Mock;
+          };
+        }
+      ).refreshToken;
 
     it("finds the session by the token's hash, with the account's deletedAt and lastProfileId", async () => {
       prisma.refreshToken.findUnique.mockResolvedValue(storedSession());
@@ -564,10 +598,13 @@ describe('AuthService', () => {
       );
       // kept: no fallback was needed, so lastProfileId was never consulted
       expect(accounts.findProfileToOpen).not.toHaveBeenCalled();
-      // old token revoked
+      // old token revoked, as ROTATED: if it ever comes back, it was copied
       expect(prisma.refreshToken.update).toHaveBeenCalledWith({
         where: { tokenHash: 'hashed-refresh' },
-        data: { revokedAt: expect.any(Date) },
+        data: {
+          revokedAt: ANY_DATE,
+          revokedReason: RefreshTokenRevokedReason.ROTATED,
+        },
       });
       // new pair issued + stored, the session keeps its open profile
       expect(prisma.refreshToken.create).toHaveBeenCalledWith({
@@ -671,22 +708,65 @@ describe('AuthService', () => {
       expect(prisma.refreshToken.update).not.toHaveBeenCalled();
     });
 
-    it("detects reuse: a revoked token revokes ALL the account's sessions and 401s", async () => {
-      prisma.refreshToken.findUnique.mockResolvedValue(
-        storedSession({ revokedAt: new Date('2027-01-01T00:00:00Z') }), // already revoked
-      );
+    it.each([
+      [
+        'ROTATED (exchanged at a refresh or a switch)',
+        RefreshTokenRevokedReason.ROTATED,
+      ],
+      ['without a reason (a row from before reasons: as before)', null],
+    ])(
+      "detects reuse: a token revoked as %s coming back was copied → ALL the account's sessions revoked, 401",
+      async (_label, reason) => {
+        refreshTokens().findUnique.mockResolvedValue(
+          storedSession({
+            revokedAt: new Date('2027-01-01T00:00:00Z'),
+            revokedReason: reason,
+          }),
+        );
 
-      await expect(service.refresh(refreshDto as any)).rejects.toThrow(
-        new UnauthorizedException('Refresh token reuse detected'),
-      );
-      // every session of the person, whichever company each had open
-      expect(prisma.refreshToken.updateMany).toHaveBeenCalledWith({
-        where: { accountId: 'account-1', revokedAt: null },
-        data: { revokedAt: expect.any(Date) },
-      });
-      // and NO new session issued
-      expect(prisma.refreshToken.create).not.toHaveBeenCalled();
-    });
+        await expect(service.refresh(refreshDto)).rejects.toThrow(
+          new UnauthorizedException('Refresh token reuse detected'),
+        );
+        // every session of the person, whichever company each had open,
+        // ended on purpose (so none of THEM sets the alarm off again)
+        expect(refreshTokens().updateMany).toHaveBeenCalledWith({
+          where: { accountId: 'account-1', revokedAt: null },
+          data: {
+            revokedAt: ANY_DATE,
+            revokedReason: RefreshTokenRevokedReason.SIGNED_OUT,
+          },
+        });
+        // and NO new session issued
+        expect(refreshTokens().create).not.toHaveBeenCalled();
+      },
+    );
+
+    it.each([
+      [
+        'LOGGED_OUT (that device signed out)',
+        RefreshTokenRevokedReason.LOGGED_OUT,
+      ],
+      [
+        'SIGNED_OUT (a password reset, a number change: everyone, on purpose)',
+        RefreshTokenRevokedReason.SIGNED_OUT,
+      ],
+    ])(
+      'a token revoked as %s → a plain 401: no alarm, every other session untouched',
+      async (_label, reason) => {
+        refreshTokens().findUnique.mockResolvedValue(
+          storedSession({
+            revokedAt: new Date('2027-01-01T00:00:00Z'),
+            revokedReason: reason,
+          }),
+        );
+
+        await expect(service.refresh(refreshDto)).rejects.toThrow(
+          new UnauthorizedException('Invalid refresh token'),
+        );
+        expect(refreshTokens().updateMany).not.toHaveBeenCalled();
+        expect(refreshTokens().create).not.toHaveBeenCalled();
+      },
+    );
   });
 
   describe('switchProfile (POST /auth/switch)', () => {
@@ -712,12 +792,15 @@ describe('AuthService', () => {
       );
     });
 
-    it('rotates the session onto the new profile: old row revoked, new row remembers profile-2', async () => {
+    it('rotates the session onto the new profile: old row revoked (ROTATED), new row remembers profile-2', async () => {
       await service.switchProfile(caller, switchDto);
 
       expect(prisma.refreshToken.update).toHaveBeenCalledWith({
         where: { tokenHash: 'hashed-refresh' },
-        data: { revokedAt: expect.any(Date) },
+        data: {
+          revokedAt: ANY_DATE,
+          revokedReason: RefreshTokenRevokedReason.ROTATED,
+        },
       });
       expect(prisma.refreshToken.create).toHaveBeenCalledWith({
         data: {
@@ -774,9 +857,12 @@ describe('AuthService', () => {
       expect(prisma.refreshToken.update).not.toHaveBeenCalled();
     });
 
-    it('a revoked refresh token → reuse detection: every session of the account revoked, 401', async () => {
+    it('a ROTATED refresh token coming back → reuse detection: every session of the account revoked, 401', async () => {
       prisma.refreshToken.findUnique.mockResolvedValue(
-        storedSession({ revokedAt: new Date('2027-01-01T00:00:00Z') }),
+        storedSession({
+          revokedAt: new Date('2027-01-01T00:00:00Z'),
+          revokedReason: RefreshTokenRevokedReason.ROTATED,
+        }),
       );
 
       await expect(service.switchProfile(caller, switchDto)).rejects.toThrow(
@@ -784,7 +870,10 @@ describe('AuthService', () => {
       );
       expect(prisma.refreshToken.updateMany).toHaveBeenCalledWith({
         where: { accountId: 'account-1', revokedAt: null },
-        data: { revokedAt: expect.any(Date) },
+        data: {
+          revokedAt: ANY_DATE,
+          revokedReason: RefreshTokenRevokedReason.SIGNED_OUT,
+        },
       });
       expect(prisma.refreshToken.create).not.toHaveBeenCalled();
     });
@@ -851,7 +940,10 @@ describe('AuthService', () => {
           accountId: 'account-1',
           revokedAt: null,
         },
-        data: { revokedAt: expect.any(Date) },
+        data: {
+          revokedAt: ANY_DATE,
+          revokedReason: RefreshTokenRevokedReason.LOGGED_OUT,
+        },
       });
     });
 

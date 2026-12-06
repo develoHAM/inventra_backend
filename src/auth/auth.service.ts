@@ -10,6 +10,7 @@ import { TokenService } from './token.service';
 import {
   EmailVerificationPurpose,
   PhoneVerificationPurpose,
+  RefreshTokenRevokedReason,
 } from '../generated/prisma/enums';
 import { LoginDto } from './dto/login.dto';
 import { RefreshDto } from './dto/refresh.dto';
@@ -231,7 +232,9 @@ export class AuthService {
         transaction,
         phone,
       );
-      if (newAccountId === null) {
+      // phone_claims decides: a sign-up or a number change claiming the
+      // same number right now waits here, and only one of us gets it
+      if (!(await this.accounts.claimPhone(transaction, newAccountId, phone))) {
         throw new ConflictException('Phone already registered'); // taken meanwhile
       }
       await this.addFirstLoginMethod(transaction, newAccountId, loginMethod);
@@ -305,12 +308,27 @@ export class AuthService {
     }
 
     if (stored.revokedAt) {
-      // every session of the person, whichever company each had open
-      await this.prisma.refreshToken.updateMany({
-        where: { accountId: stored.accountId, revokedAt: null },
-        data: { revokedAt: new Date() },
-      });
-      throw new UnauthorizedException('Refresh token reuse detected');
+      // Only a token exchanged for a newer one (ROTATED) can't legitimately
+      // come back: the real device holds the newer one, so this is a copy.
+      // End every session of the person, whichever company each had open.
+      // (A row from before reasons counts as ROTATED: the old behavior.)
+      if (
+        stored.revokedReason === null ||
+        stored.revokedReason === RefreshTokenRevokedReason.ROTATED
+      ) {
+        await this.prisma.refreshToken.updateMany({
+          where: { accountId: stored.accountId, revokedAt: null },
+          data: {
+            revokedAt: new Date(),
+            revokedReason: RefreshTokenRevokedReason.SIGNED_OUT,
+          },
+        });
+        throw new UnauthorizedException('Refresh token reuse detected');
+      }
+      // Logged out, or signed out everywhere on purpose (a password reset,
+      // a number change): that device just signs in again. Nobody else is
+      // touched, so the session the person opened since survives.
+      throw new UnauthorizedException('Invalid refresh token');
     }
     if (stored.account.deletedAt) {
       throw new UnauthorizedException('Invalid refresh token');
@@ -322,7 +340,10 @@ export class AuthService {
   private async revokeSession(tokenHash: string) {
     await this.prisma.refreshToken.update({
       where: { tokenHash: tokenHash },
-      data: { revokedAt: new Date() },
+      data: {
+        revokedAt: new Date(),
+        revokedReason: RefreshTokenRevokedReason.ROTATED, // back again = a copy
+      },
     });
   }
 
@@ -396,7 +417,10 @@ export class AuthService {
     const tokenHash = this.tokenService.hashToken(dto.refreshToken);
     await this.prisma.refreshToken.updateMany({
       where: { tokenHash: tokenHash, accountId: accountId, revokedAt: null },
-      data: { revokedAt: new Date() },
+      data: {
+        revokedAt: new Date(),
+        revokedReason: RefreshTokenRevokedReason.LOGGED_OUT,
+      },
     });
     // Stop this device showing pushes from every company (only the caller's
     // own token).

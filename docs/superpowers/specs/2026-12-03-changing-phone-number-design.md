@@ -1,7 +1,7 @@
 # Changing Your Phone Number: Design
 
 **Date:** 2026-12-03
-**Status:** written after the brainstorm with the user (2026-12-02 → 12-03) and a builder check, whose two open questions the user answered (2026-12-03: "prove it's you" also guards changing login methods; email codes carry a purpose); awaiting the user's approval.
+**Status:** **built** (2026-12-06; plan `docs/superpowers/plans/2026-12-03-changing-phone-number.md`, 4 tasks). Written after the brainstorm with the user (2026-12-02 → 12-03) and a builder check, whose two open questions the user answered (2026-12-03: "prove it's you" also guards changing login methods; email codes carry a purpose); approved 2026-12-03; amended twice during Task 4 by the user's decisions (2026-12-06: Approaches 7 and 8). See "As built" at the end.
 **Third of three** pieces the user picked, in this order: declining a join request (built), the business registration certificate (built), changing your phone number.
 
 ---
@@ -96,6 +96,29 @@ A stranger already learns whether a number has an account today (`POST /auth/pho
 
 **6. Password recovery** (the user's design, 2026-12-03): a code to the proven login email, typed into the app (no reset link), replacing today's email + phone reset.
 
+**7. One number, one live account, when a change and a sign-up race** (the user picked the claims table, 2026-12-06, replacing the planned advisory lock). A change is an `UPDATE`, which has no `ON CONFLICT DO NOTHING`; between "is the number free?" and the write, a sign-up can take it.
+
+| | Option | |
+|---|---|---|
+| | A Postgres advisory lock keyed on the number (`pg_advisory_xact_lock`), in sign-up and the change | Not picked: the codebase's first raw SQL, and a rule only kept by every writer remembering to take it |
+| | Catch the unique-index error and answer 409 | Not picked: this codebase never relies on caught database errors |
+| | Serializable transactions | Not picked: the loser gets a serialization error to catch and retry |
+| **✓** | **A `phone_claims` table: claiming a number is an insert that skips duplicates (count 0 → 409)** | **Picked:** the codebase's own pattern (conditional insert plus a count), no raw SQL. It replaces `UQ_accounts_phone`: two referees could deadlock (a change holding the claim waits for a sign-up's account row while the sign-up waits for the claim) |
+| | One global lock row every writer updates first | Not picked: every sign-up and change in the app would queue behind every other |
+| | A lock outside the database (in memory, Redis) | Not picked: breaks with two servers, or isn't tied to the commit |
+
+`accounts.phone` stays the account's number (NOT NULL) for every reader; only the four writers (sign-up, change, deletion, seed) touch the claims (the user picked keeping it over moving the number off `accounts`, which would lose the NOT NULL guarantee and change every reader).
+
+**8. Why a session ended** (found by the e2e, the user picked B, 2026-12-06). Refresh-token reuse detection treated **every** revoked token as a copy: after a change (or a password reset), an old device refreshing would end every session, the new one this device just got included, so "this device stays signed in" held only until another device refreshed.
+
+| | Option | |
+|---|---|---|
+| | A: a forced sign-out deletes the sessions | Not picked: no migration, but the rows go, and logout keeps the same quirk |
+| **✓** | **B: each revoked session records why: `ROTATED` (exchanged at refresh or switch), `LOGGED_OUT` (that device signed out), `SIGNED_OUT` (everyone, on purpose: a password reset, a number change, the account's deletion, the alarm itself)** | **Picked:** only a `ROTATED` token coming back is the alarm (end every session); the others get a plain 401 and touch nothing. Rows are kept with their reason |
+| | C: accept it | Not picked: the promise stays broken, for password resets too |
+
+A revoked row without a reason (from before this column) is treated as `ROTATED`, today's behavior, until it expires.
+
 ---
 
 ## How it works
@@ -115,9 +138,13 @@ A stranger already learns whether a number has an account today (`POST /auth/pho
 - `PhoneVerificationPurpose` gains **`CHANGE_PHONE`**. `FIND_ID` and `RESET_PASSWORD` stay in the database type, unused (removing a Postgres enum value means rebuilding the type).
 - A new enum **`EmailVerificationPurpose`** (`email_verification_purpose`): **`SIGNUP`, `ADD_PASSWORD`, `CONTACT_EMAIL`, `RESET_PASSWORD`**; `EmailVerification` gains a required **`purpose`**.
 - A new model **`EmailLookup`** (`email_lookups`): `id` (uuid), `phone` (`VarChar(20)`), `createdAt` (`created_at`), index `IDX_email_lookups_phone_created` on `(phone, created_at)`. One row per find-email request, whether or not an account has the number; it exists only to count.
-- No change to `accounts` or `account_login_methods`.
+- No change to `account_login_methods`.
+- **`RefreshToken` gains `revokedReason`** (`revoked_reason`, nullable) of a new enum **`RefreshTokenRevokedReason`** (`refresh_token_revoked_reason`): `ROTATED`, `LOGGED_OUT`, `SIGNED_OUT` (Approach 8). A third migration, `refresh_token_revoked_reason`: the enum and the column, nothing to backfill.
+- **A new model `PhoneClaim`** (`phone_claims`, Approach 7): `phone` (`VarChar(20)`, the primary key), `accountId` (`account_id`, uuid, FK to `accounts`), `createdAt`; index `IDX_phone_claims_account` on `account_id`. One row per **live** account's number; claiming is `createMany({ skipDuplicates: true })`. `accounts`' unique `UQ_accounts_phone` becomes a plain partial index `IDX_accounts_phone` (same `deleted_at IS NULL` predicate), kept for lookups by number.
 
-One migration, `phone_changes`: `ALTER TYPE phone_verification_purpose ADD VALUE 'CHANGE_PHONE'`; the new enum; the `purpose` column (existing `email_verifications` rows, all short-lived codes, take `CONTACT_EMAIL`, then the column has no default); the lookups table and its index. Hand-edited before it's applied if Prisma's generated SQL can't add a required column to a table with rows.
+A second migration, `phone_claims` (Task 4): the table, the index swap, and a hand-added backfill, `INSERT INTO phone_claims (phone, account_id) SELECT phone, id FROM accounts WHERE deleted_at IS NULL` (it can't conflict: the old unique index kept live numbers unique).
+
+The first migration, `phone_changes`: `ALTER TYPE phone_verification_purpose ADD VALUE 'CHANGE_PHONE'`; the new enum; the `purpose` column (existing `email_verifications` rows, all short-lived codes, take `CONTACT_EMAIL`, then the column has no default); the lookups table and its index. Hand-edited before it's applied if Prisma's generated SQL can't add a required column to a table with rows.
 
 ### Email codes with a purpose: `POST /auth/email/start` and `confirm`
 
@@ -215,9 +242,9 @@ In order:
    1. lock the live account and read its number: `account.updateManyAndReturn({ where: { id, deletedAt: null }, data: { updatedAt: now }, select: { phone } })` → `[]` → 401;
    2. the same number → 400 `This is already your phone number`;
    3. spend the `CHANGE_PHONE` proof of the new number (400 otherwise);
-   4. **the number lock** (see "Races"), then another live account with the new number → 409 `Phone already registered`;
+   4. **claim the new number** (see "Races"): nothing inserted → 409 `Phone already registered`; then release the old number's claim;
    5. set the account's phone;
-   6. revoke every live refresh token of the account.
+   6. revoke every live refresh token of the account, reason `SIGNED_OUT` (Approach 8: an old device presenting one later gets a plain 401, and this device's new session survives).
 3. **After the commit:** emit `account.phoneChanged` (`{ accountId }`), then start a new session for the caller and return it. This device stays signed in; every other device is signed out at its next refresh (its access token lapses within 15 minutes, as after a password reset).
 
 ### Notifications
@@ -231,14 +258,16 @@ In order:
 
 ### The admin and the seed
 
-The admin changes its number like anyone else. **The seed stops overwriting it:** `SEED_ADMIN_PHONE` sets the number when the seed creates the admin, or when the existing admin has none (an older database, before `accounts_phone_required`); otherwise the seed leaves it and logs that the app owns it. The "already used by another account" check runs only when the seed is about to set it.
+The admin changes its number like anyone else. **The seed stops overwriting it:** `SEED_ADMIN_PHONE` sets the number (and its claim) only when the seed creates the admin; an existing admin keeps its number and the seed logs that the app owns it. (Since `accounts_phone_required` every account has a number, so "an existing admin without one" can't happen any more.) The "already used by another account" check, against `phone_claims`, runs only when the seed creates the admin.
 
 ### Races
 
 | At the same moment | What decides |
 |---|---|
-| A change and a sign-up claiming the same new number | **The number lock.** Both transactions take a transaction-scoped Postgres advisory lock keyed on the number (`pg_advisory_xact_lock`) before checking and writing; the second waits for the first to commit, then finds the number taken → 409. An `UPDATE` has no `ON CONFLICT DO NOTHING`, so without the lock the unique index would reject the second write with an error (a 500), which this codebase never relies on. This is the codebase's first raw SQL statement (`$executeRaw`), one line, in each of the two transactions |
-| Two changes to the same number | the same lock |
+| A change and a sign-up claiming the same new number | **The number claim** (Approach 7). Both insert the number into `phone_claims`, skipping duplicates: the second insert waits for the first transaction, then inserts nothing → 409 (or claims it, if the first rolled back). Sign-up claims right after creating its account, the change before writing `accounts.phone`; with `phone_claims` the only unique rule on numbers, they always meet at the same place, so they can't deadlock |
+| Two changes to the same number | the same claim |
+| An old device refreshing after a change or a password reset | its token is `SIGNED_OUT` → a plain 401; nothing else is revoked (Approach 8). Only a `ROTATED` token coming back ends every session |
+| A deletion and a sign-up with the deleted account's number | deletion releases the claim inside its transaction; the sign-up's claim waits for it, then succeeds |
 | A change and the account's deletion | both lock the account row first. Deletion first → the change finds no live account → 401. The change first → deletion's `DELETE_ACCOUNT` proof is for the old number → 400 |
 | Unlinking the method another request is using as its proof | the proof is checked before the other request's transaction; unlink already locks the account and never removes the last method, so the account always keeps a way to sign in. Accepted: the proof was valid when it was given |
 | Two find-email requests at the cap | count, then insert: one may go over by one, as with OCTOMO's daily cap |
@@ -273,7 +302,7 @@ The admin changes its number like anyone else. **The seed stops overwriting it:*
   - `emailHint`: the three examples above, a 1- and 2-character name, a multi-dot domain.
   - `findEmail`: the cap (5 → 429, nothing inserted, no lookup); the row inserted before the lookup; 404; `emailHint` for a password login; `null` for social only; the event only when there's a hint.
   - `resetPassword`: the `RESET_PASSWORD` proof spent; an unproven login email → 400; a deleted account → 400; sessions revoked; the event after the commit, never on a throw.
-  - `changePhone`: the order (proof outside → account lock → same number → spend → number lock → taken → write → revoke); each refusal rolls back with nothing spent; the event after the commit; the returned session.
+  - `changePhone`: the order (proof outside → account lock → same number → spend → claim the new number → release the old → write → revoke); sign-up claims its number; deletion releases it; each refusal rolls back with nothing spent; the event after the commit; the returned session.
   - Routes' metadata: `PUT /me/phone` an `@AccountRoute()` with 200; `find-email` and `reset-password` public; the new module's wiring (a wiring spec, like account deletion's).
   - The listener and templates: both events' exact copy; `emailLookedUp` email-only in `EVENT_CHANNELS`.
 - **The seed** is checked by hand: `npm run seed` against the dev database leaves the admin's existing number and says so in its log (it has never had unit tests; extracting it isn't worth it for one branch).
@@ -291,7 +320,7 @@ The admin changes its number like anyone else. **The seed stops overwriting it:*
 ## Constraints
 
 - A human runs `prisma migrate` and the e2e.
-- Conditional writes plus a count, never caught database errors; the number lock is what keeps the change's write from ever hitting the unique index.
+- Conditional writes plus a count, never caught database errors; the number claim (an insert that skips duplicates) is the only unique rule on numbers, so no write ever hits a unique index.
 - Prisma `select`/`where` inline at each query; braces on every body; `{ id: id }`, no shorthand.
 - Korean copy as written above.
 
@@ -304,6 +333,19 @@ The admin changes its number like anyone else. **The seed stops overwriting it:*
 
 ## Left to the builder
 
-- DTO, service and method names beyond those above; the hint function's name; the advisory lock's key format; the new module's name.
+- DTO, service and method names beyond those above; the hint function's name; the new module's name.
 - Whether the migration's `purpose` backfill is a temporary default or an explicit update.
 - Log wording.
+
+## As built (2026-12-06)
+
+Measured: **1619 unit tests (106 suites), 385 e2e (19 suites)**, on a database rebuilt from all 36 migrations. Commits: Task 1 `6a6d94c`, Task 2 `0473387`, Task 3 `6b1f532`, Task 4 (the phone change, the claims, the session reasons, the seed, the docs).
+
+- **Three migrations, not one:** `phone_changes` (Task 1, `purpose` backfilled with a temporary default), `phone_claims` (Approach 7: the table, `UQ_accounts_phone` → `IDX_accounts_phone`, and a hand-added backfill of every live account's claim) and `refresh_token_revoked_reason` (Approach 8: the enum and a nullable column).
+- **The number lock became a claims table** (Approach 7, the user's pick after a demo of the advisory lock): no raw SQL anywhere. Sign-up creates the account, then claims its number in the same transaction; the change claims the new number before releasing the old; deletion releases.
+- **The e2e found that reuse detection would sign out the device that made a change** as soon as another device refreshed (and the same after a password reset). Refresh tokens now record why they ended (Approach 8); only a `ROTATED` token coming back is the alarm.
+- **Ordering ruling (Task 1):** "already a login" (409) is checked before the 60-second wait.
+- **The seed's "existing admin without a phone" branch is gone:** unreachable since `accounts_phone_required`.
+- **`POST /auth/phone/start` with `CHANGE_PHONE` for your own number** answers 409 (the route is public and can't tell who asks), so the change's `400 This is already your phone number` is a backstop, covered by unit tests only.
+- **Test harness:** every e2e suite listens on its own 127.0.0.1 port, which ended the one-off 401s (supertest's per-request `listen(0)` on `::` could share a port another local program held on 127.0.0.1).
+- **No attempt limits** on the proof's password, as at `POST /auth/login`: request throttling stays in "Built for later".
