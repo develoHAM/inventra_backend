@@ -23,11 +23,12 @@ export interface AccountRequestView {
 }
 
 /**
- * How long DELETE /me stays refused after a password reset or a number
- * change: time for the real owner to notice the alerts before an account
- * taken over through its inbox can be deleted.
+ * The cooldown after a password reset or a number change: for this long the
+ * account can't be deleted, leave a company as its last ACTIVE owner, or
+ * unlink a login. Time for the real owner to notice the alerts before an
+ * account taken over through its inbox does any of those.
  */
-export const DELETION_LOCK_DAYS = 7;
+export const COOLDOWN_DAYS = 7;
 
 /** Sign-ins (accounts) and which of their company profiles to open. */
 @Injectable()

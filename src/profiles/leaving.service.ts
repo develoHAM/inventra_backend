@@ -2,9 +2,12 @@ import {
   BadRequestException,
   ConflictException,
   ForbiddenException,
+  HttpException,
+  HttpStatus,
   Injectable,
   Logger,
   NotFoundException,
+  UnauthorizedException,
 } from '@nestjs/common';
 import { EventEmitter2 } from '@nestjs/event-emitter';
 import { PrismaService } from '../prisma/prisma.service';
@@ -178,8 +181,19 @@ export class LeavingService {
     }
     const companyId = caller.companyId;
 
-    const outcome = await this.prisma.$transaction((transaction) =>
-      this.leaveInTransaction(transaction, {
+    const outcome = await this.prisma.$transaction(async (transaction) => {
+      // The account lock first, on a live account (account → company, the
+      // order deletion uses), reading its cooldown: a reset or a number
+      // change committing just now is seen, not missed.
+      const [account] = await transaction.account.updateManyAndReturn({
+        where: { id: caller.accountId, deletedAt: null },
+        data: { updatedAt: new Date() },
+        select: { cooldownUntil: true },
+      });
+      if (!account) {
+        throw new UnauthorizedException(); // deleted since the guard let this request in
+      }
+      return this.leaveInTransaction(transaction, {
         profileId: caller.id,
         companyId: companyId,
         actorProfileId: caller.id, // who did it: here, themselves
@@ -188,8 +202,11 @@ export class LeavingService {
         ownerSuccessorProfileId: dto.ownerSuccessorProfileId ?? undefined,
         // leaving is only ever from ACTIVE, checked again under the lock
         expectedStatus: ProfileStatus.ACTIVE,
-      }),
-    );
+        // the procedure decides: only it knows, under the company lock,
+        // whether this is the last ACTIVE owner
+        cooldownUntil: account.cooldownUntil,
+      });
+    });
     // Only now, after the commit: never announce a leave that rolled back.
     // (A member's company was approved, so it never names a file to delete.)
     for (const event of outcome.events) {
@@ -319,6 +336,10 @@ export class LeavingService {
       // PENDING_APPROVAL; removal and account deletion pass none). A
       // different one under the lock → 409.
       expectedStatus?: ProfileStatus;
+      // The leaver's account cooldown, read under the account lock (only
+      // leave passes it). While it's ahead, the last ACTIVE owner may not
+      // go: the company would change hands or close.
+      cooldownUntil?: Date | null;
     },
   ): Promise<LeaveOutcome> {
     const now = new Date();
@@ -410,6 +431,19 @@ export class LeavingService {
         // the same moment can't slip past this.
         throw new ConflictException('A company needs at least one owner');
       } else {
+        // The last ACTIVE owner, within the cooldown: an account taken over
+        // through its inbox must not hand the company over or close it.
+        if (input.cooldownUntil && input.cooldownUntil > now) {
+          const cooldownUntil = input.cooldownUntil.toISOString();
+          throw new HttpException(
+            {
+              statusCode: HttpStatus.FORBIDDEN,
+              message: `Leaving as the last owner is locked until ${cooldownUntil}: the account's password or phone number changed recently`,
+              cooldownUntil: cooldownUntil, // for the app to show the date
+            },
+            HttpStatus.FORBIDDEN,
+          );
+        }
         const rows = await transaction.profile.findMany({
           where: {
             companyId: input.companyId,

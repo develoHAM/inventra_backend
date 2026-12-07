@@ -1,5 +1,7 @@
 import {
   ConflictException,
+  HttpException,
+  HttpStatus,
   Injectable,
   NotFoundException,
   UnauthorizedException,
@@ -253,11 +255,30 @@ export class LoginMethodsService {
     const removed = await this.prisma.$transaction(async (transaction) => {
       // A write to the account's row takes its lock: two unlinks for the same
       // account now run one after the other, so both can't see "one other
-      // login left" and remove the last two together.
-      await transaction.account.updateMany({
-        where: { id: accountId },
-        data: { updatedAt: new Date() },
+      // login left" and remove the last two together. On a live account,
+      // reading its cooldown in the same statement.
+      const now = new Date();
+      const [account] = await transaction.account.updateManyAndReturn({
+        where: { id: accountId, deletedAt: null },
+        data: { updatedAt: now },
+        select: { cooldownUntil: true },
       });
+      if (!account) {
+        throw new UnauthorizedException(); // deleted since the guard let this request in
+      }
+      // The 7 days after a password reset or a number change: an account
+      // taken over through its inbox must not remove the owner's other ways in.
+      if (account.cooldownUntil && account.cooldownUntil > now) {
+        const cooldownUntil = account.cooldownUntil.toISOString();
+        throw new HttpException(
+          {
+            statusCode: HttpStatus.FORBIDDEN,
+            message: `Unlinking a login is locked until ${cooldownUntil}: the account's password or phone number changed recently`,
+            cooldownUntil: cooldownUntil, // for the app to show the date
+          },
+          HttpStatus.FORBIDDEN,
+        );
+      }
 
       const target = await transaction.accountLoginMethod.findFirst({
         where: { id: loginMethodId, accountId: accountId },

@@ -285,15 +285,14 @@ describe('Account recovery (e2e)', () => {
         .expect(201);
     });
 
-    it('deleting the account is now locked for 7 days (an inbox alone must not be able to delete it at once)', async () => {
+    it('the 7-day cooldown starts (an inbox alone must not be able to delete the account, leave as the last owner, or unlink a login at once)', async () => {
       const account = await prisma.account.findFirstOrThrow({
         where: { phone: ownerPhone, deletedAt: null },
-        select: { deletionLockedUntil: true },
+        select: { cooldownUntil: true },
       });
 
       const daysAhead =
-        (account.deletionLockedUntil!.getTime() - Date.now()) /
-        (24 * 60 * 60 * 1000);
+        (account.cooldownUntil!.getTime() - Date.now()) / (24 * 60 * 60 * 1000);
       expect(daysAhead).toBeGreaterThan(6.9);
       expect(daysAhead).toBeLessThanOrEqual(7);
     });

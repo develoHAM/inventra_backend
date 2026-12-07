@@ -2,8 +2,11 @@ import {
   BadRequestException,
   ConflictException,
   ForbiddenException,
+  HttpException,
+  HttpStatus,
   Logger,
   NotFoundException,
+  UnauthorizedException,
 } from '@nestjs/common';
 import { EventEmitter2 } from '@nestjs/event-emitter';
 import { LeavingService } from './leaving.service';
@@ -30,6 +33,7 @@ const ANY_DATE: unknown = expect.any(Date);
 describe('LeavingService', () => {
   let service: LeavingService;
   let tx: {
+    account: { updateManyAndReturn: jest.Mock };
     company: { updateMany: jest.Mock; updateManyAndReturn: jest.Mock };
     companyStore: { updateManyAndReturn: jest.Mock };
     profile: {
@@ -61,6 +65,8 @@ describe('LeavingService', () => {
   let assignmentsOf: Record<string, { companyStoreId: string }[]>;
   /** What ending the closed branches' assignments returns. */
   let closedBranchAssignments: { profileId: string; companyStoreId: string }[];
+  /** What leave's account lock returns: the live account and its cooldown. */
+  let accountRows: { cooldownUntil: Date | null }[];
   /** What the re-read of the leaver returns, and what the candidates query returns. */
   let leaverRow: unknown;
   let candidateRows: unknown[];
@@ -132,6 +138,7 @@ describe('LeavingService', () => {
     closedBranchAssignments = [];
     leaverRow = park;
     candidateRows = [];
+    accountRows = [{ cooldownUntil: null }];
     // an approved company, with its certificate
     closedCompanyRows = [
       {
@@ -140,6 +147,12 @@ describe('LeavingService', () => {
       },
     ];
     tx = {
+      account: {
+        updateManyAndReturn: jest.fn(() => {
+          timeline.push('lock account');
+          return Promise.resolve(accountRows);
+        }),
+      },
       company: {
         updateMany: jest.fn(() => {
           timeline.push('lock company');
@@ -241,6 +254,7 @@ describe('LeavingService', () => {
     reason: 'LEFT_COMPANY' | 'REMOVED' | 'ACCOUNT_DELETED';
     ownerSuccessorProfileId?: string;
     expectedStatus?: ProfileStatus;
+    cooldownUntil?: Date | null;
   }) =>
     service.leaveInTransaction(
       tx as unknown as Prisma.TransactionClient,
@@ -888,6 +902,132 @@ describe('LeavingService', () => {
     });
   });
 
+  describe('leaveInTransaction: the cooldown (the 7 days after a password reset or a number change)', () => {
+    const windowAhead = new Date(Date.now() + 3 * 24 * 60 * 60 * 1000);
+    const windowPassed = new Date(Date.now() - 60 * 1000);
+
+    beforeEach(() => {
+      leaverRow = jisoo;
+      candidateRows = [lee, kim];
+      assignmentsOf.lee = [{ companyStoreId: 'corner-a' }];
+    });
+
+    it('the last ACTIVE owner, the window ahead → 403 with the date, after the owner count and before any successor is read or anything written', async () => {
+      const refusal = await leaveInTransaction({
+        profileId: 'jisoo',
+        companyId: 'company-1',
+        actorProfileId: 'jisoo',
+        reason: 'LEFT_COMPANY',
+        expectedStatus: ProfileStatus.ACTIVE,
+        cooldownUntil: windowAhead,
+      })
+        .then(() => null)
+        .catch((error: unknown) => error);
+
+      expect(refusal).toBeInstanceOf(HttpException);
+      expect((refusal as HttpException).getStatus()).toBe(HttpStatus.FORBIDDEN);
+      expect((refusal as HttpException).getResponse()).toEqual({
+        statusCode: HttpStatus.FORBIDDEN,
+        message: `Leaving as the last owner is locked until ${windowAhead.toISOString()}: the account's password or phone number changed recently`,
+        cooldownUntil: windowAhead.toISOString(),
+      });
+      expect(timeline).toEqual(['lock company', 'read leaver', 'count owners']);
+      expect(tx.profile.findMany).not.toHaveBeenCalled();
+      expect(tx.profile.updateMany).not.toHaveBeenCalled();
+      expect(history.record).not.toHaveBeenCalled();
+    });
+
+    it('naming a successor does not get past it: 403, nobody promoted', async () => {
+      await expect(
+        leaveInTransaction({
+          profileId: 'jisoo',
+          companyId: 'company-1',
+          actorProfileId: 'jisoo',
+          reason: 'LEFT_COMPANY',
+          ownerSuccessorProfileId: 'lee',
+          expectedStatus: ProfileStatus.ACTIVE,
+          cooldownUntil: windowAhead,
+        }),
+      ).rejects.toBeInstanceOf(HttpException);
+      expect(tx.role.findUniqueOrThrow).not.toHaveBeenCalled();
+      expect(tx.profile.updateMany).not.toHaveBeenCalled();
+    });
+
+    it('the window has passed → the last owner leaves as usual (a successor takes over)', async () => {
+      const outcome = await leaveInTransaction({
+        profileId: 'jisoo',
+        companyId: 'company-1',
+        actorProfileId: 'jisoo',
+        reason: 'LEFT_COMPANY',
+        expectedStatus: ProfileStatus.ACTIVE,
+        cooldownUntil: windowPassed,
+      });
+
+      expect(tx.profile.findMany).toHaveBeenCalled();
+      expect(outcome.summary.companyClosed).toBe(false);
+      expect(outcome.summary.newOwner).not.toBeNull();
+    });
+
+    it('another ACTIVE owner remains → allowed in the window: nothing changes hands', async () => {
+      tx.profile.count.mockResolvedValue(1);
+
+      const outcome = await leaveInTransaction({
+        profileId: 'jisoo',
+        companyId: 'company-1',
+        actorProfileId: 'jisoo',
+        reason: 'LEFT_COMPANY',
+        expectedStatus: ProfileStatus.ACTIVE,
+        cooldownUntil: windowAhead,
+      });
+
+      expect(outcome.summary).toEqual({ companyClosed: false, newOwner: null });
+    });
+
+    it('staff leaving → allowed in the window (only an owner is ever refused)', async () => {
+      leaverRow = park;
+
+      await expect(
+        leaveInTransaction({
+          profileId: 'park',
+          companyId: 'company-1',
+          actorProfileId: 'park',
+          reason: 'LEFT_COMPANY',
+          expectedStatus: ProfileStatus.ACTIVE,
+          cooldownUntil: windowAhead,
+        }),
+      ).resolves.toMatchObject({
+        summary: { companyClosed: false, newOwner: null },
+      });
+    });
+
+    it('a waiting founder withdrawing → allowed in the window (a never-approved company has nothing to protect)', async () => {
+      leaverRow = {
+        id: 'founder',
+        name: 'Founder',
+        roleId: 2,
+        status: ProfileStatus.PENDING_APPROVAL,
+        role: { code: 'OWNER' },
+      };
+      closedCompanyRows = [
+        {
+          approvedAt: null,
+          certificateKey: 'companies/company-1/certificate.png',
+        },
+      ];
+
+      const outcome = await leaveInTransaction({
+        profileId: 'founder',
+        companyId: 'company-1',
+        actorProfileId: 'founder',
+        reason: 'LEFT_COMPANY',
+        expectedStatus: ProfileStatus.PENDING_APPROVAL,
+        cooldownUntil: windowAhead,
+      });
+
+      expect(outcome.summary.companyClosed).toBe(true);
+    });
+  });
+
   describe('leaveInTransaction: closing the company', () => {
     beforeEach(() => {
       // the last ACTIVE owner, and no ACTIVE member to take over
@@ -1270,6 +1410,7 @@ describe('LeavingService', () => {
         ownerSuccessorProfileId: 'lee',
         // leaving is only ever from ACTIVE, checked again under the lock
         expectedStatus: ProfileStatus.ACTIVE,
+        cooldownUntil: null, // no reset or number change lately
       });
       expect(eventEmitter.emit).toHaveBeenNthCalledWith(
         1,
@@ -1281,7 +1422,53 @@ describe('LeavingService', () => {
         NotificationEvent.MEMBER_LEFT,
         { memberProfileId: 'jisoo' },
       );
-      expect(timeline).toEqual(['procedure', 'commit', 'emit', 'emit']);
+      expect(timeline).toEqual([
+        'lock account',
+        'procedure',
+        'commit',
+        'emit',
+        'emit',
+      ]);
+    });
+
+    it("locks the caller's live account first (account → company, the order deletion uses), reading its cooldown", async () => {
+      jest.spyOn(service, 'leaveInTransaction').mockResolvedValue(OUTCOME);
+
+      await service.leave(ownerCaller, {});
+
+      expect(tx.account.updateManyAndReturn).toHaveBeenCalledWith({
+        where: { id: 'account-of-jisoo', deletedAt: null },
+        data: { updatedAt: ANY_DATE },
+        select: { cooldownUntil: true },
+      });
+    });
+
+    it('hands the cooldown read under the lock to the procedure, which decides (only it knows, under the company lock, whether this is the last owner)', async () => {
+      const windowAhead = new Date(Date.now() + 3 * 24 * 60 * 60 * 1000);
+      accountRows = [{ cooldownUntil: windowAhead }];
+      const procedure = jest
+        .spyOn(service, 'leaveInTransaction')
+        .mockResolvedValue(OUTCOME);
+
+      await service.leave(ownerCaller, {});
+
+      expect(procedure).toHaveBeenCalledWith(
+        tx,
+        expect.objectContaining({ cooldownUntil: windowAhead }),
+      );
+    });
+
+    it('deleted meanwhile (the lock matches nothing) → 401: the procedure never runs, nothing sent', async () => {
+      accountRows = [];
+      const procedure = jest
+        .spyOn(service, 'leaveInTransaction')
+        .mockResolvedValue(OUTCOME);
+
+      await expect(service.leave(ownerCaller, {})).rejects.toBeInstanceOf(
+        UnauthorizedException,
+      );
+      expect(procedure).not.toHaveBeenCalled();
+      expect(eventEmitter.emit).not.toHaveBeenCalled();
     });
 
     it('a waiting caller → 400: a waiting request is withdrawn, never left; nothing runs', async () => {

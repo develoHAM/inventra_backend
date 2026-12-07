@@ -283,14 +283,14 @@ describe('AccountRecoveryService', () => {
       );
     });
 
-    it('then records the sign-out moment (access tokens issued before it stop working) and the 7-day deletion lock', async () => {
+    it('then records the sign-out moment (access tokens issued before it stop working) and the 7-day cooldown', async () => {
       await service.resetPassword(input);
 
       expect(tx.account.update).toHaveBeenCalledWith({
         where: { id: 'account-1' },
         data: {
           signedOutAt: now,
-          deletionLockedUntil: new Date('2026-12-11T10:00:00.000Z'), // now + 7 days
+          cooldownUntil: new Date('2026-12-11T10:00:00.000Z'), // now + 7 days
         },
       });
     });

@@ -2,6 +2,8 @@ import { EmailVerificationPurpose } from '../../generated/prisma/enums';
 import {
   BadRequestException,
   ConflictException,
+  HttpException,
+  HttpStatus,
   NotFoundException,
   UnauthorizedException,
 } from '@nestjs/common';
@@ -24,7 +26,7 @@ describe('LoginMethodsService', () => {
     $transaction: jest.Mock;
   };
   let tx: {
-    account: { updateMany: jest.Mock };
+    account: { updateMany: jest.Mock; updateManyAndReturn: jest.Mock };
     accountLoginMethod: {
       findFirst: jest.Mock;
       findUnique: jest.Mock;
@@ -65,7 +67,13 @@ describe('LoginMethodsService', () => {
 
   beforeEach(() => {
     tx = {
-      account: { updateMany: jest.fn().mockResolvedValue({ count: 1 }) },
+      account: {
+        updateMany: jest.fn().mockResolvedValue({ count: 1 }),
+        // unlink's lock: the live account and its cooldown (none by default)
+        updateManyAndReturn: jest
+          .fn()
+          .mockResolvedValue([{ cooldownUntil: null }]),
+      },
       accountLoginMethod: {
         findFirst: jest.fn().mockResolvedValue(null),
         findUnique: jest.fn().mockResolvedValue(null),
@@ -477,16 +485,64 @@ describe('LoginMethodsService', () => {
       expect(disconnect.disconnectQuietly).not.toHaveBeenCalled();
     });
 
-    it("locks the account's row FIRST, so two unlinks can't both remove the last two logins", async () => {
+    it("locks the live account's row FIRST, reading its cooldown, so two unlinks can't both remove the last two logins", async () => {
       await service.unlink('account-1', 'lm-google', unlinkDto);
 
-      expect(tx.account.updateMany).toHaveBeenCalledWith({
-        where: { id: 'account-1' },
+      expect(tx.account.updateManyAndReturn).toHaveBeenCalledWith({
+        where: { id: 'account-1', deletedAt: null },
         data: { updatedAt: ANY_DATE },
+        select: { cooldownUntil: true },
       });
-      expect(tx.account.updateMany.mock.invocationCallOrder[0]).toBeLessThan(
-        tx.accountLoginMethod.count.mock.invocationCallOrder[0],
-      );
+      expect(
+        tx.account.updateManyAndReturn.mock.invocationCallOrder[0],
+      ).toBeLessThan(tx.accountLoginMethod.count.mock.invocationCallOrder[0]);
+      expect(tx.account.updateMany).not.toHaveBeenCalled();
+    });
+
+    it('deleted meanwhile (the lock matches nothing) → 401: nothing deleted or disconnected', async () => {
+      tx.account.updateManyAndReturn.mockResolvedValue([]);
+
+      await expect(
+        service.unlink('account-1', 'lm-google', unlinkDto),
+      ).rejects.toBeInstanceOf(UnauthorizedException);
+      expect(tx.accountLoginMethod.delete).not.toHaveBeenCalled();
+      expect(disconnect.disconnectQuietly).not.toHaveBeenCalled();
+    });
+
+    it('within the 7 days after a password reset or a number change → 403 with the date, after the proof and before anything is read or removed', async () => {
+      const windowAhead = new Date(Date.now() + 3 * 24 * 60 * 60 * 1000);
+      tx.account.updateManyAndReturn.mockResolvedValue([
+        { cooldownUntil: windowAhead },
+      ]);
+
+      const refusal = await service
+        .unlink('account-1', 'lm-google', unlinkDto)
+        .then(() => null)
+        .catch((error: unknown) => error);
+
+      expect(refusal).toBeInstanceOf(HttpException);
+      expect((refusal as HttpException).getStatus()).toBe(HttpStatus.FORBIDDEN);
+      expect((refusal as HttpException).getResponse()).toEqual({
+        statusCode: HttpStatus.FORBIDDEN,
+        message: `Unlinking a login is locked until ${windowAhead.toISOString()}: the account's password or phone number changed recently`,
+        cooldownUntil: windowAhead.toISOString(),
+      });
+      expect(ownerProof.prove).toHaveBeenCalled();
+      expect(tx.accountLoginMethod.findFirst).not.toHaveBeenCalled();
+      expect(tx.accountLoginMethod.delete).not.toHaveBeenCalled();
+      expect(disconnect.disconnectQuietly).not.toHaveBeenCalled();
+    });
+
+    it('a cooldown that has passed → unlinks as usual', async () => {
+      tx.account.updateManyAndReturn.mockResolvedValue([
+        { cooldownUntil: new Date(Date.now() - 60 * 1000) },
+      ]);
+
+      await service.unlink('account-1', 'lm-google', unlinkDto);
+
+      expect(tx.accountLoginMethod.delete).toHaveBeenCalledWith({
+        where: { id: 'lm-google' },
+      });
     });
 
     it('deletes only the caller’s own login', async () => {

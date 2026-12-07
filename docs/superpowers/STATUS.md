@@ -1,7 +1,7 @@
 # Inventra — Project Status & Handoff
 
 > Living status doc. Read this first when resuming (especially on a different machine).
-> Last updated: 2026-12-07.
+> Last updated: 2026-12-08.
 
 **Inventra** = multi-tenant inventory-management SaaS (Korean concession-store model — companies operate "corners" inside physical stores).
 **Stack:** NestJS 11 · Prisma 7 (driver adapters, client generated to `src/generated/prisma`) · PostgreSQL · Jest + supertest · npm.
@@ -32,7 +32,30 @@
 | Members | **Many branches & leaving** (membership piece 3 of 3: several branches per person, leaving, removal, company closure, account deletion) | ✅ complete (Tasks 1–5) |
 | Requests | **Requests & review** (declining a join request · the business registration certificate with the admin's review and refusal · changing your phone number) | ✅ complete (3 of 3) |
 
-## Where we are right now — Final-review follow-ups: complete (2026-12-07)
+## Where we are right now — Sign-in and cooldown hardening: Tasks 1–3 complete (2026-12-08)
+
+Spec `docs/superpowers/specs/2026-12-07-sign-in-and-cooldown-hardening-design.md`, plan `docs/superpowers/plans/2026-12-07-sign-in-and-cooldown-hardening.md` (3 tasks, native execution). The five gaps the follow-ups piece left as rulings (14, 4, 5, 11, 2), decided by the user 2026-12-07; all the same shape: something that signs in, signs out or changes an account without serializing with the others.
+
+- **Task 1** (`46ec4a4`), **sign-ins under the lock; the reuse alarm signs out everywhere:**
+  - `AuthService.startConfirmedSession(accountId, profile, confirm)`: the live account lock → `confirm(transaction)` re-checks the credential → the session insert, in one transaction. A password login re-checks the hash it verified (changed meanwhile → 401 `Invalid credentials`); a social sign-in's `lastLoginAt` write is the conditional re-check (unlinked meanwhile → 401 `Invalid social credential`); a deleted account → 401 `Account cannot sign in`. A reset can't miss a session that was being created.
+  - The refresh-token reuse alarm now does what a reset does: live lock, `signed_out_at` read after it, every session `SIGNED_OUT`, the devices read and deleted, then `account.reuseDetected` (email + one last push to those devices). Still 401 `Refresh token reuse detected`.
+- **Task 2** (`f32c7fd`), **device registration, join and create under the live lock:**
+  - `POST /devices` locks the live account and re-checks the access token's issue time against `signed_out_at` (the guard hands it over as `request.accessTokenIssuedAtMs`, read with `@AccessTokenIssuedAt()`): a registration can't slip a device in after a sign-out's delete. The FCM token check stays before the transaction.
+  - Join starts with the live lock; create's existing lock requires a live account. Racing `DELETE /me` → 401, no profile or company on a deleted account.
+- **Task 3**, **the cooldown:**
+  - `accounts.deletion_locked_until` → **`accounts.cooldown_until`** (migration `20261207162039_account_cooldown`: a hand-edited `RENAME COLUMN`, values kept), `DELETION_LOCK_DAYS` → `COOLDOWN_DAYS` (7). Set as before by a password reset and a number change.
+  - For 7 days after either: no `DELETE /me`, no **leaving as the last ACTIVE owner** (`leave` now locks the live account first, account → company, and the leave procedure decides after its owner count), no **unlinking a login** (its lock is now live and reads the cooldown). Each refusal: 403 `{ statusCode, message, cooldownUntil }`, the message `Account deletion is locked until <ISO>: …` / `Leaving as the last owner is locked until <ISO>: …` / `Unlinking a login is locked until <ISO>: …`, each ending `the account's password or phone number changed recently`.
+  - Still allowed in the window (the user's choice): leaving while another ACTIVE owner remains, leaving as a manager or staff, withdrawing a waiting request, removing members, changing roles.
+- **App contract:**
+  - `DELETE /me`'s 403 carries **`cooldownUntil`** (was `deletionLockedUntil`); leaving and unlinking answer the same shape. Show the date.
+  - Single-flight refreshes: one refresh at a time; other calls wait for it (two refreshes with one token now give one 401).
+  - Before logging out, wait for an in-flight refresh and log out with the newest refresh token.
+  - After the reuse alarm every device is signed out (each got the alert): sign in again, then register the push token.
+- **1674 unit tests green (106 suites) + 394 e2e green (19 suites)** — both **measured** 2026-12-08 (`Tests: 394 passed, 394 total`, on a database rebuilt from all 39 migrations).
+
+**Next:** the piece's final review (a fresh reviewer), then the user's choice. From the phone-change spec's "Built for later": identity verification (PASS/NICE/KCB), recycled numbers, the admin restoring an account by hand, request throttling.
+
+## Final-review follow-ups: complete (2026-12-07)
 
 Spec `docs/superpowers/specs/2026-12-06-final-review-follow-ups-design.md`, plan `docs/superpowers/plans/2026-12-06-final-review-follow-ups.md` (3 tasks, native execution). The four findings the phone-change review left for the user, decided 2026-12-06, and this piece's own review fixes (Task 3, 2026-12-07):
 
@@ -41,7 +64,7 @@ Spec `docs/superpowers/specs/2026-12-06-final-review-follow-ups-design.md`, plan
   - **One rule for "email already registered":** sign-up's early check looks at password logins only, like the code start, adding a password and `UQ_login_methods_local_email`. A social login's provider email no longer blocks a password sign-up.
   - **Signed-out devices hear once, then stop:** a password reset and a number change read the account's device tokens, delete them, and hand them to the alert. Each signed-out device gets the "password changed" / "number changed" push one last time. `notifyAccount` takes an optional `deviceTokens` (given, even empty, means exactly those).
 - **Task 2**, **no deleting an account for 7 days after a password reset or a number change:**
-  - `accounts.deletion_locked_until` (`DELETION_LOCK_DAYS = 7`), set by the reset and the change inside their transactions;
+  - `accounts.deletion_locked_until` (`DELETION_LOCK_DAYS = 7`), set by the reset and the change inside their transactions (renamed `cooldown_until` / `COOLDOWN_DAYS` on 2026-12-08, see above);
   - `DELETE /me` checks it under the account lock → 403 `{ statusCode, message: 'Account deletion is locked until <ISO>: its password or phone number changed recently', deletionLockedUntil }`, and the phone proof isn't spent;
   - the reset now takes the **account lock first** (as every writer does), which also removed a deadlock the first draft would have had with `DELETE /me`.
   - Migration `20261206145727_account_deletion_lock` (one nullable column).
@@ -50,10 +73,8 @@ Spec `docs/superpowers/specs/2026-12-06-final-review-follow-ups-design.md`, plan
   - **Tokens issued before a sign-out are refused:** `accounts.signed_out_at`, set by the reset and the change (read **after** their account lock, so it's later than any token a refresh holding the lock issued); the access token carries `iatMs` (its issue time in ms: the standard `iat` is whole seconds); the guard refuses `iatMs < signed_out_at` on every route. The 15-minute window after a sign-out everywhere is gone, so a signed-out phone can't re-register its push token.
   - The reset's password write is conditional (an unlink at the same moment → the generic 400, rolled back, not a 500).
   - Migration `20261207111647_account_signed_out_at` (one nullable column).
-- **App contract:** after `PUT /me/phone` succeeds, use the returned tokens (the old access token is refused at once) and register the push token again (`POST /devices`); after a password reset, signing in registers as usual. Show `deletionLockedUntil` when `DELETE /me` answers 403.
+- **App contract:** after `PUT /me/phone` succeeds, use the returned tokens (the old access token is refused at once) and register the push token again (`POST /devices`); after a password reset, signing in registers as usual. Show `deletionLockedUntil` when `DELETE /me` answers 403 (now `cooldownUntil`, see above).
 - **1643 unit tests green (106 suites) + 393 e2e green (19 suites)** — both **measured** 2026-12-07 (`Tests: 393 passed, 393 total`, on a database rebuilt from all 38 migrations).
-
-**Next:** the user's choice. From the phone-change spec's "Built for later": identity verification (PASS/NICE/KCB), recycled numbers, the admin restoring an account by hand, request throttling.
 
 ## Changing your phone number: complete (2026-12-06)
 
@@ -376,9 +397,9 @@ The DB, secrets, and generated client are **not** in the repo. After `git pull`:
 3. `docker compose up -d` (postgres + redis + **minio** + **mailpit** — MinIO console at `localhost:${MINIO_CONSOLE_PORT}`, Mailpit inbox at `localhost:${MAILPIT_UI_PORT}`). The app and **every** e2e suite need Redis up (BullMQ connects at boot), and every suite that signs up with a password needs Mailpit (sign-up reads an email code).
 4. `npx prisma generate` (client generates into `src/generated/prisma`, which is gitignored)
 5. `npx prisma migrate deploy` then `npm run seed` (or `npx prisma migrate reset --force` which also seeds via `prisma/seed.ts`). **An existing database whose admin has no phone yet** (anything seeded before 2026-11-29): `20261129131220_accounts_phone_required` fails on the NULL and changes nothing. Since 2026-12-06 **the seed never changes an existing admin's number**, so give the admin its phone by hand, in `psql`, with the values from that machine's `.env` (digits only, and the email lowercase): `UPDATE accounts SET phone = '<SEED_ADMIN_PHONE>' WHERE id = (SELECT account_id FROM account_login_methods WHERE method = 'local' AND email = '<SEED_ADMIN_EMAIL>');` (1 row). If the database is otherwise up to date, run that, then `migrate deploy`. If it's further behind, `migrate deploy` applies the older migrations and stops at this one, marked failed; then `npx prisma migrate resolve --rolled-back 20261129131220_accounts_phone_required`, the `UPDATE` above, check `SELECT count(*) FROM accounts WHERE phone IS NULL` is 0, and `migrate deploy` again (`20261206020717_phone_claims` then gives the admin its claim).
-6. `npm test` (unit — 1643 green across 106 suites) and `npm run test:e2e` (19 suites, incl. uploads, CSV·xlsx import/export, notifications via Mailpit, phone verification, account recovery, push, social login, members, accounts, leaving and the phone change)
+6. `npm test` (unit — 1674 green across 106 suites) and `npm run test:e2e` (19 suites, incl. uploads, CSV·xlsx import/export, notifications via Mailpit, phone verification, account recovery, push, social login, members, accounts, leaving and the phone change)
 
-Latest migration: `prisma/migrations/20261207111647_account_signed_out_at`. (`20261206020717_phone_claims` gives every existing live account its claim, so `migrate deploy` is enough on an older database.) The seed also adds new permissions (e.g. `companies.refuse`), so run `npm run seed` after every pull that changes `prisma/seed.ts`. **Keep the `prisma` CLI + `@prisma/client` + `@prisma/adapter-pg` all on the same major (v7); don't bump to the v8 RC.**
+Latest migration: `prisma/migrations/20261207162039_account_cooldown`. (`20261206020717_phone_claims` gives every existing live account its claim, so `migrate deploy` is enough on an older database.) The seed also adds new permissions (e.g. `companies.refuse`), so run `npm run seed` after every pull that changes `prisma/seed.ts`. **Keep the `prisma` CLI + `@prisma/client` + `@prisma/adapter-pg` all on the same major (v7); don't bump to the v8 RC.**
 
 ⚠️ **A dev database from before the roles & branches track** (e.g. the other laptop's): `20261107182006_branch_managers` drops `company_stores.manager_user_id` **without copying it** (only this machine's database was checked, and it had no manager links). Before `migrate deploy` there, note each corner's manager, then put them back with `POST /profiles/:id/branches { cornerId }` (the old `PUT /users/:id/branch` is gone).
 

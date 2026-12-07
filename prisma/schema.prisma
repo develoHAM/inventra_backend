@@ -74,12 +74,13 @@ model Account {
   createdAt     DateTime  @default(now()) @map("created_at") @db.Timestamptz(6)
   updatedAt     DateTime  @default(now()) @updatedAt @map("updated_at") @db.Timestamptz(6)
   deletedAt     DateTime? @map("deleted_at") @db.Timestamptz(6)
-  // DELETE /me is refused until then: set to now + 7 days by a password
-  // reset or a number change (an inbox alone mustn't delete the account)
-  deletionLockedUntil DateTime? @map("deletion_locked_until") @db.Timestamptz(6)
+  // The cooldown: set to now + 7 days by a password reset or a number change.
+  // Until then the account can't be deleted, leave a company as its last
+  // ACTIVE owner, or unlink a login (an inbox alone mustn't do any of them).
+  cooldownUntil DateTime? @map("cooldown_until") @db.Timestamptz(6)
   // the last sign-out everywhere (a password reset, a number change): the
   // guard refuses any access token issued before it
-  signedOutAt         DateTime? @map("signed_out_at") @db.Timestamptz(6)
+  signedOutAt   DateTime? @map("signed_out_at") @db.Timestamptz(6)
 
   lastProfile   Profile?             @relation("AccountLastProfile", fields: [lastProfileId], references: [id])
   profiles      Profile[]            @relation("AccountProfiles")

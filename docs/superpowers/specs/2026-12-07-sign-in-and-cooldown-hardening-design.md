@@ -99,3 +99,14 @@ In `findLiveSession`, a `ROTATED` (or reason-less) token coming back runs one tr
 - The alarm's event name `account.reuseDetected` and its Korean copy: subject `[Inventra] 보안을 위해 모든 기기에서 로그아웃되었습니다`, body `계정의 로그인 정보가 다른 곳에서 함께 사용된 것으로 보여, 안전을 위해 모든 기기에서 로그아웃했습니다. 다시 로그인해 주세요. 본인이 한 일이 아니라면 비밀번호를 재설정해 주세요.`
 - Social sign-in's `lastLoginAt` write becomes its re-check (one conditional write instead of a read plus a write).
 - The issue time reaches the devices route through a new decorator, not through `request.account`.
+
+## As built (2026-12-08)
+
+As designed. Measured: 1674 unit (106 suites), 394 e2e (19 suites, 39 migrations). Commits `46ec4a4` (Task 1), `f32c7fd` (Task 2), and Task 3's.
+
+- Login's re-check: `startConfirmedSession`'s `confirm` counts the login method with the hash it verified (`accountLoginMethod.count({ where: { id, passwordHash } })`).
+- The reuse alarm lives in `AuthService.signOutAfterReuse`.
+- The issue time reaches `POST /devices` as `request.accessTokenIssuedAtMs` (set by the guard on both of its paths) and `@AccessTokenIssuedAt()`. The guard now types its request object.
+- `leaveInTransaction` takes an optional `cooldownUntil` (`Date | null`), and only `leave` passes it. The check sits after the owner count, in the branch that would hand the company over or close it, before the candidates are read.
+- Unlink compares the cooldown with a `now` taken just before its lock statement (as deletion does). A window that ends while the lock is waited for is enforced a moment longer, never shorter.
+- The e2e checks removing a member in the window, not changing a role: the role-change code has no cooldown check and didn't change.

@@ -12,7 +12,7 @@ import { NotificationEvent } from '../src/notifications/notification-events';
 import { FakeSocialVerifier } from '../src/social-auth/verifiers/fake.verifier';
 import { testPhones, verifiedPhoneToken } from './helpers/phone';
 import { clearInbox, emailProof, waitFor } from './helpers/email';
-import { signUp, type Session } from './helpers/accounts';
+import { signUp, suiteAccounts, type Session } from './helpers/accounts';
 
 // The alert email goes out through the queue: allow polling.
 jest.setTimeout(30_000);
@@ -424,6 +424,120 @@ describe('Changing your phone number (e2e)', () => {
     });
   });
 
+  describe('the cooldown after a change: an owner with a company and a member', () => {
+    it('unlinking a login and leaving as the last owner → 403 with the date; removing the member still works; once the window has passed, unlinking works', async () => {
+      const accounts = suiteAccounts(app, {
+        nextPhone: nextPhone,
+        emailDomain: 'pc.test',
+        taxIdOf: (n) => `019-19-0000${n}`, // suite 19's own
+        companyNameOf: (n) => `Cooldown Co ${n}`,
+      });
+      const adminLogin = await request(http)
+        .post('/auth/login')
+        .send({
+          email: process.env.SEED_ADMIN_EMAIL,
+          password: process.env.SEED_ADMIN_PASSWORD,
+        })
+        .expect(201);
+      const owner = await accounts.registerOwner(
+        (adminLogin.body as Session).accessToken,
+        1,
+      );
+      const staff = await accounts.registerJoinedMember(
+        owner.access,
+        owner.joinCode,
+        'STAFF',
+        'cooldown-staff',
+      );
+      // a second login, so unlinking one is otherwise allowed
+      app.get(FakeSocialVerifier).register('kakao-pc-cooldown', {
+        provider: 'kakao',
+        providerUserId: 'e2e-pc-kakao-cooldown',
+        email: null,
+        emailVerified: false,
+        name: null,
+        refreshToken: null,
+      });
+      const linked = await request(http)
+        .post('/accounts/me/login-methods')
+        .set('Authorization', `Bearer ${owner.access}`)
+        .send({
+          provider: 'kakao',
+          credential: { token: 'kakao-pc-cooldown' },
+          proof: passwordProof,
+        })
+        .expect(201);
+      const kakaoLoginId = (linked.body as { id: string }).id;
+
+      const ownerNewPhone = nextPhone();
+      const changed = await changePhone(owner.access, {
+        phone: ownerNewPhone,
+        phoneVerificationToken: await verifiedPhoneToken(
+          app,
+          ownerNewPhone,
+          'CHANGE_PHONE',
+        ),
+        proof: passwordProof,
+      }).expect(200);
+      const ownerAccess = (changed.body as Session).accessToken; // the company still open
+      const ownerAccountId = await accountIdOf(ownerNewPhone);
+      const unlinkKakao = () =>
+        request(http)
+          .delete(`/accounts/me/login-methods/${kakaoLoginId}`)
+          .set('Authorization', `Bearer ${ownerAccess}`)
+          .send({ proof: passwordProof });
+
+      // unlinking: refused, about 7 days ahead
+      const unlinkRefused = await unlinkKakao().expect(403);
+      const cooldownUntil = (unlinkRefused.body as { cooldownUntil: string })
+        .cooldownUntil;
+      const daysAhead =
+        (new Date(cooldownUntil).getTime() - Date.now()) /
+        (24 * 60 * 60 * 1000);
+      expect(daysAhead).toBeGreaterThan(6.9);
+      expect(daysAhead).toBeLessThanOrEqual(7);
+      expect(messageOf(unlinkRefused)).toBe(
+        `Unlinking a login is locked until ${cooldownUntil}: the account's password or phone number changed recently`,
+      );
+
+      // leaving as the last owner: refused with the same date
+      const leaveRefused = await request(http)
+        .post('/profiles/me/leave')
+        .set('Authorization', `Bearer ${ownerAccess}`)
+        .send({})
+        .expect(403);
+      expect(leaveRefused.body).toEqual({
+        statusCode: 403,
+        message: `Leaving as the last owner is locked until ${cooldownUntil}: the account's password or phone number changed recently`,
+        cooldownUntil: cooldownUntil,
+      });
+      await expect(
+        prisma.profile.findUniqueOrThrow({
+          where: { id: owner.profileId },
+          select: { status: true, role: { select: { code: true } } },
+        }),
+      ).resolves.toEqual({ status: 'ACTIVE', role: { code: 'OWNER' } });
+
+      // running the business still works: removing a member
+      await request(http)
+        .post(`/profiles/${staff.profileId}/remove`)
+        .set('Authorization', `Bearer ${ownerAccess}`)
+        .expect(204);
+
+      // a week later (simulated: the window moved into the past)
+      await prisma.account.update({
+        where: { id: ownerAccountId },
+        data: { cooldownUntil: new Date(Date.now() - 60 * 1000) },
+      });
+      await unlinkKakao().expect(204);
+      expect(
+        await prisma.accountLoginMethod.count({
+          where: { accountId: ownerAccountId },
+        }),
+      ).toBe(1);
+    });
+  });
+
   describe('deleting the account after a change', () => {
     it('is locked for 7 days (403 with the date, the proof not spent); afterwards it takes a proof of the NEW number, then releases its claim', async () => {
       const parkPhone = nextPhone();
@@ -453,20 +567,20 @@ describe('Changing your phone number (e2e)', () => {
 
       // right after the change: locked, about 7 days ahead
       const locked = await deleteMe(newNumberProof).expect(403);
-      const lockedUntil = (locked.body as { deletionLockedUntil: string })
-        .deletionLockedUntil;
+      const lockedUntil = (locked.body as { cooldownUntil: string })
+        .cooldownUntil;
       const daysAhead =
         (new Date(lockedUntil).getTime() - Date.now()) / (24 * 60 * 60 * 1000);
       expect(daysAhead).toBeGreaterThan(6.9);
       expect(daysAhead).toBeLessThanOrEqual(7);
       expect(messageOf(locked)).toBe(
-        `Account deletion is locked until ${lockedUntil}: its password or phone number changed recently`,
+        `Account deletion is locked until ${lockedUntil}: the account's password or phone number changed recently`,
       );
 
       // a week later (simulated: the lock moved into the past)
       await prisma.account.update({
         where: { id: parkAccountId },
-        data: { deletionLockedUntil: new Date(Date.now() - 60 * 1000) },
+        data: { cooldownUntil: new Date(Date.now() - 60 * 1000) },
       });
       await deleteMe(
         await verifiedPhoneToken(app, parkPhone, 'DELETE_ACCOUNT'),

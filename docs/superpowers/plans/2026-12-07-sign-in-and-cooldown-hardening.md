@@ -90,7 +90,13 @@
 - [ ] **Step 5 (human):** the e2e. Expected: all green (regression; the races aren't reproducible end to end).
 - [ ] **Step 6:** Commit and push: `fix(devices,accounts): register devices and join or create companies under the live account lock`.
 
-### Task 3: The cooldown also blocks leaving as the last owner and unlinking; docs (one migration)
+### Task 3: The cooldown also blocks leaving as the last owner and unlinking; docs (one migration) — ✅ done (unit 1674, e2e 394, measured 2026-12-08)
+
+**As built:** as planned.
+- Migration `20261207162039_account_cooldown`: Prisma generated a drop-and-add, which was replaced by the `RENAME COLUMN` before it was applied.
+- The procedure's check sits in the "last ACTIVE owner, not a removal" branch, before the candidates are read. A named successor doesn't get past it.
+- Unlink's `now` is taken just before its lock statement, as deletion's is.
+- The e2e covers removing a member, not changing a role (ruling: the role-change code is untouched and has no cooldown check).
 
 **Files:**
 - Modify:

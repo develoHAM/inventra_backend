@@ -8,10 +8,7 @@ import { EventEmitter2 } from '@nestjs/event-emitter';
 import { PrismaService } from '../prisma/prisma.service';
 import { OwnerProofService } from '../social-auth/owner-proof/owner-proof.service';
 import { PhoneVerificationService } from '../phone-verification/phone-verification.service';
-import {
-  AccountsService,
-  DELETION_LOCK_DAYS,
-} from '../accounts/accounts.service';
+import { AccountsService, COOLDOWN_DAYS } from '../accounts/accounts.service';
 import { AuthService } from '../auth/auth.service';
 import {
   PhoneVerificationPurpose,
@@ -94,16 +91,16 @@ export class PhoneChangeService {
         locked.phone,
       );
 
-      // 4. The number itself, on the account, and no deleting the account
-      // for 7 days (the owner gets time to see the alerts first).
+      // 4. The number itself, on the account, and the 7-day cooldown (the
+      // owner gets time to see the alerts first).
       await transaction.account.update({
         where: { id: account.accountId },
         data: {
           phone: dto.phone,
           // every access token issued before now is refused by the guard
           signedOutAt: now,
-          deletionLockedUntil: new Date(
-            now.getTime() + DELETION_LOCK_DAYS * 24 * 60 * 60 * 1000,
+          cooldownUntil: new Date(
+            now.getTime() + COOLDOWN_DAYS * 24 * 60 * 60 * 1000,
           ),
         },
       });

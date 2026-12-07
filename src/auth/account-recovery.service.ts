@@ -19,7 +19,7 @@ import {
 } from '../notifications/notification-events';
 import { EventEmitter2 } from '@nestjs/event-emitter';
 import { PasswordService } from './password.service';
-import { DELETION_LOCK_DAYS } from '../accounts/accounts.service';
+import { COOLDOWN_DAYS } from '../accounts/accounts.service';
 
 /** Find-email lookups one number may make per rolling 24 hours. */
 const DAILY_EMAIL_LOOKUP_LIMIT = 5;
@@ -130,16 +130,16 @@ export class AccountRecoveryService {
 
       // The sign-out moment, read only now that we hold the lock: later
       // than any access token a refresh holding it before us issued. The
-      // guard refuses every token issued before it; and the 7 days without
-      // deletion start (a reset needs only the inbox, so the real owner
-      // gets time to see the alerts).
+      // guard refuses every token issued before it; and the 7-day cooldown
+      // starts (a reset needs only the inbox, so the real owner gets time
+      // to see the alerts).
       const now = new Date();
       await transaction.account.update({
         where: { id: loginMethod.accountId },
         data: {
           signedOutAt: now,
-          deletionLockedUntil: new Date(
-            now.getTime() + DELETION_LOCK_DAYS * 24 * 60 * 60 * 1000,
+          cooldownUntil: new Date(
+            now.getTime() + COOLDOWN_DAYS * 24 * 60 * 60 * 1000,
           ),
         },
       });
