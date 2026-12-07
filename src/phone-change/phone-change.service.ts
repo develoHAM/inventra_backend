@@ -51,19 +51,20 @@ export class PhoneChangeService {
     await this.ownerProof.prove(account.accountId, dto.proof);
 
     const signedOut = await this.prisma.$transaction(async (transaction) => {
-      const now = new Date();
-
       // 1. The account lock, on a live account only, reading its number in
       // the same statement. A deletion running now finishes first; then
       // this matches nothing.
       const [locked] = await transaction.account.updateManyAndReturn({
         where: { id: account.accountId, deletedAt: null },
-        data: { updatedAt: now },
+        data: { updatedAt: new Date() },
         select: { phone: true },
       });
       if (!locked) {
         throw new UnauthorizedException(); // deleted since the guard let this request in
       }
+      // The sign-out moment, read only now that we hold the lock: later
+      // than any access token a refresh holding it before us issued.
+      const now = new Date();
       if (locked.phone === dto.phone) {
         throw new BadRequestException('This is already your phone number');
       }
@@ -99,6 +100,8 @@ export class PhoneChangeService {
         where: { id: account.accountId },
         data: {
           phone: dto.phone,
+          // every access token issued before now is refused by the guard
+          signedOutAt: now,
           deletionLockedUntil: new Date(
             now.getTime() + DELETION_LOCK_DAYS * 24 * 60 * 60 * 1000,
           ),

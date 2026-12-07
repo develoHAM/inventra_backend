@@ -44,7 +44,7 @@ describe('TokenService', () => {
       });
     });
 
-    it('verifies back to { accountId, profileId }', async () => {
+    it('verifies back to { accountId, profileId, issuedAtMs }', async () => {
       const token = await tokenService.signAccess({
         accountId: 'account-1',
         profileId: 'profile-1',
@@ -53,6 +53,34 @@ describe('TokenService', () => {
       await expect(tokenService.verifyAccess(token)).resolves.toEqual({
         accountId: 'account-1',
         profileId: 'profile-1',
+        issuedAtMs: expect.any(Number) as unknown,
+      });
+    });
+
+    it('carries its issue time in MILLISECONDS (iatMs): the standard iat counts whole seconds, too coarse to tell a token from just before a sign-out from one just after', async () => {
+      const before = Date.now();
+      const token = await tokenService.signAccess({
+        accountId: 'account-1',
+        profileId: null,
+      });
+      const after = Date.now();
+
+      const { iatMs } = jwt.decode<{ iatMs: number }>(token);
+      expect(iatMs).toBeGreaterThanOrEqual(before);
+      expect(iatMs).toBeLessThanOrEqual(after);
+      await expect(tokenService.verifyAccess(token)).resolves.toMatchObject({
+        issuedAtMs: iatMs,
+      });
+    });
+
+    it('a token without iatMs (issued before the claim existed) counts as issued at 0', async () => {
+      const token = await jwt.signAsync(
+        { sub: 'account-1', type: 'access' },
+        { secret: 'test-access-secret' },
+      );
+
+      await expect(tokenService.verifyAccess(token)).resolves.toMatchObject({
+        issuedAtMs: 0,
       });
     });
 
@@ -66,6 +94,7 @@ describe('TokenService', () => {
       await expect(tokenService.verifyAccess(token)).resolves.toEqual({
         accountId: 'account-1',
         profileId: null,
+        issuedAtMs: expect.any(Number) as unknown,
       });
     });
   });

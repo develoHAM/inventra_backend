@@ -15,6 +15,7 @@ type TokenClaims = {
   pid?: string;
   type?: TokenType;
   jti?: string;
+  iatMs?: number;
 };
 
 @Injectable()
@@ -26,13 +27,17 @@ export class TokenService {
 
   /**
    * `sub` = the account (the person); `pid` = the company profile the
-   * session has open. No profile open → no `pid` claim at all.
+   * session has open. No profile open → no `pid` claim at all. `iatMs` =
+   * when it was issued, in milliseconds: the standard `iat` counts whole
+   * seconds, too coarse to tell a token issued just before a sign-out
+   * everywhere from the changing device's new one, issued just after.
    */
   async signAccess(session: { accountId: string; profileId: string | null }) {
     const payload = {
       sub: session.accountId,
       ...(session.profileId !== null ? { pid: session.profileId } : {}),
       type: TokenType.ACCESS,
+      iatMs: Date.now(),
     };
 
     const signOptions: JwtSignOptions = {
@@ -64,12 +69,15 @@ export class TokenService {
     return { token: token, jti: jti, expiresAt: new Date(exp * 1000) };
   }
 
-  async verifyAccess(
-    token: string,
-  ): Promise<{ accountId: string; profileId: string | null }> {
-    const { sub, pid, type } = await this.jwt.verifyAsync<TokenClaims>(token, {
-      secret: this.config.get('JWT_ACCESS_SECRET'),
-    });
+  async verifyAccess(token: string): Promise<{
+    accountId: string;
+    profileId: string | null;
+    issuedAtMs: number;
+  }> {
+    const { sub, pid, type, iatMs } = await this.jwt.verifyAsync<TokenClaims>(
+      token,
+      { secret: this.config.get('JWT_ACCESS_SECRET') },
+    );
 
     if (!sub || !type) {
       throw new Error('Missing JWT claim');
@@ -79,7 +87,9 @@ export class TokenService {
       throw new Error('Wrong JWT type');
     }
 
-    return { accountId: sub, profileId: pid ?? null };
+    // a token from before the claim existed counts as issued at 0: refused
+    // once the account has been signed out everywhere
+    return { accountId: sub, profileId: pid ?? null, issuedAtMs: iatMs ?? 0 };
   }
 
   async verifyRefresh(

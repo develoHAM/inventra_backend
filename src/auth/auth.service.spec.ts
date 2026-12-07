@@ -119,6 +119,7 @@ describe('AuthService', () => {
           .fn()
           .mockResolvedValue({ phone: '01012345678' }),
         update: jest.fn().mockResolvedValue({}),
+        updateMany: jest.fn().mockResolvedValue({ count: 1 }),
       },
       refreshToken: {
         create: jest.fn().mockResolvedValue({}),
@@ -567,6 +568,29 @@ describe('AuthService', () => {
         };
       }
     ).refreshToken;
+  /** The account-row mocks (the lock), typed the same way. */
+  const accountRows = () =>
+    (prisma as { account: { updateMany: jest.Mock } }).account;
+  /** prisma.$transaction, typed. */
+  const transactions = () =>
+    (prisma as { $transaction: jest.Mock }).$transaction;
+  /**
+   * A session's statements run on the transaction's client: here, the same
+   * mocks, with a flag telling whether a statement ran inside it.
+   */
+  let insideTransaction = false;
+  const runSessionTransactionsOnPrisma = () => {
+    transactions().mockImplementation(
+      async (work: (client: unknown) => Promise<unknown>) => {
+        insideTransaction = true;
+        try {
+          return await work(prisma);
+        } finally {
+          insideTransaction = false;
+        }
+      },
+    );
+  };
   /** The login-method mocks outside the transaction, typed the same way. */
   const loginMethods = () =>
     (prisma as { accountLoginMethod: { findFirst: jest.Mock } })
@@ -586,6 +610,43 @@ describe('AuthService', () => {
 
   describe('refresh (rotation + reuse detection)', () => {
     const refreshDto = { refreshToken: 'refresh-token-string' };
+
+    beforeEach(() => {
+      runSessionTransactionsOnPrisma();
+    });
+
+    it('locks the live account FIRST, then rotates, then inserts the new session, all in ONE transaction (a sign-out can only come before or after)', async () => {
+      refreshTokens().findUnique.mockResolvedValue(storedSession());
+      const insertedInside: boolean[] = [];
+      refreshTokens().create.mockImplementation(() => {
+        insertedInside.push(insideTransaction);
+        return Promise.resolve({});
+      });
+
+      await service.refresh(refreshDto);
+
+      expect(accountRows().updateMany).toHaveBeenCalledWith({
+        where: { id: 'account-1', deletedAt: null },
+        data: { updatedAt: ANY_DATE },
+      });
+      const lock = accountRows().updateMany.mock.invocationCallOrder[0];
+      const rotation = refreshTokens().updateMany.mock.invocationCallOrder[0];
+      const insert = refreshTokens().create.mock.invocationCallOrder[0];
+      expect(lock).toBeLessThan(rotation);
+      expect(rotation).toBeLessThan(insert);
+      expect(insertedInside).toEqual([true]);
+    });
+
+    it('the account was deleted meanwhile (the lock matched nothing) → 401, nothing rotated or created', async () => {
+      refreshTokens().findUnique.mockResolvedValue(storedSession());
+      accountRows().updateMany.mockResolvedValue({ count: 0 });
+
+      await expect(service.refresh(refreshDto)).rejects.toThrow(
+        new UnauthorizedException('Invalid refresh token'),
+      );
+      expect(refreshTokens().updateMany).not.toHaveBeenCalled();
+      expect(refreshTokens().create).not.toHaveBeenCalled();
+    });
 
     it("finds the session by the token's hash, with the account's deletedAt and lastProfileId", async () => {
       prisma.refreshToken.findUnique.mockResolvedValue(storedSession());
@@ -804,6 +865,24 @@ describe('AuthService', () => {
     beforeEach(() => {
       prisma.refreshToken.findUnique.mockResolvedValue(storedSession());
       accounts.findOpenableProfile.mockResolvedValue(profileTwo);
+      runSessionTransactionsOnPrisma();
+    });
+
+    it('locks the live account FIRST (remembering the choice in the same write), then rotates, then inserts, in ONE transaction', async () => {
+      const insertedInside: boolean[] = [];
+      refreshTokens().create.mockImplementation(() => {
+        insertedInside.push(insideTransaction);
+        return Promise.resolve({});
+      });
+
+      await service.switchProfile(caller, switchDto);
+
+      const lock = accountRows().updateMany.mock.invocationCallOrder[0];
+      const rotation = refreshTokens().updateMany.mock.invocationCallOrder[0];
+      const insert = refreshTokens().create.mock.invocationCallOrder[0];
+      expect(lock).toBeLessThan(rotation);
+      expect(rotation).toBeLessThan(insert);
+      expect(insertedInside).toEqual([true]);
     });
 
     it("checks the target is the caller's own, openable profile", async () => {
@@ -839,11 +918,11 @@ describe('AuthService', () => {
       });
     });
 
-    it('remembers the choice for the next sign-in (accounts.lastProfileId) — only switching writes it', async () => {
+    it('remembers the choice for the next sign-in (accounts.lastProfileId) in the locking write — only switching writes it', async () => {
       await service.switchProfile(caller, switchDto);
 
-      expect(prisma.account.update).toHaveBeenCalledWith({
-        where: { id: 'account-1' },
+      expect(accountRows().updateMany).toHaveBeenCalledWith({
+        where: { id: 'account-1', deletedAt: null },
         data: { lastProfileId: 'profile-2' },
       });
     });
@@ -864,7 +943,7 @@ describe('AuthService', () => {
         new NotFoundException('Company profile not found'),
       );
       expect(refreshTokens().updateMany).not.toHaveBeenCalled();
-      expect(prisma.account.update).not.toHaveBeenCalled();
+      expect(accountRows().updateMany).not.toHaveBeenCalled();
       expect(prisma.refreshToken.create).not.toHaveBeenCalled();
     });
 
@@ -908,9 +987,10 @@ describe('AuthService', () => {
         new UnauthorizedException('Invalid refresh token'),
       );
       expect(refreshTokens().create).not.toHaveBeenCalled();
-      expect(
-        (prisma as { account: { update: jest.Mock } }).account.update,
-      ).not.toHaveBeenCalled();
+      // the choice was written by the lock, then rolled back with the rest
+      await expect(transactions().mock.results[0].value).rejects.toThrow(
+        UnauthorizedException,
+      );
     });
 
     it('an invalid refresh JWT → 401, nothing looked up', async () => {

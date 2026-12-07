@@ -250,6 +250,24 @@ describe('PhoneChangeService', () => {
     expect(auth.startSession).not.toHaveBeenCalled();
   });
 
+  it('takes the sign-out moment AFTER the account lock is held: later than any token a refresh holding the lock issued while we waited', async () => {
+    jest.useFakeTimers({ now: new Date('2026-12-06T09:00:00.000Z') });
+    const afterTheWait = new Date('2026-12-06T09:00:03.000Z');
+    tx.account.updateManyAndReturn.mockImplementation(() => {
+      timeline.push('lock account');
+      jest.setSystemTime(afterTheWait); // the lock made us wait 3 s
+      return Promise.resolve(lockedRows);
+    });
+
+    await service.changePhone(kim, dto);
+
+    expect(tx.account.update).toHaveBeenCalledWith(
+      expect.objectContaining({
+        data: expect.objectContaining({ signedOutAt: afterTheWait }) as unknown,
+      }),
+    );
+  });
+
   it('releases the old number (as read by the lock), so someone else may take it', async () => {
     await service.changePhone(kim, dto);
 
@@ -270,6 +288,7 @@ describe('PhoneChangeService', () => {
       data: {
         phone: newPhone,
         deletionLockedUntil: new Date('2026-12-13T09:00:00.000Z'), // now + 7 days
+        signedOutAt: new Date('2026-12-06T09:00:00.000Z'), // access tokens issued before now stop working
       },
     });
     expect(tx.refreshToken.updateMany).toHaveBeenCalledWith({

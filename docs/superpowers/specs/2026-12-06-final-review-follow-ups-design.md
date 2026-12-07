@@ -102,3 +102,16 @@ Measured: **1630 unit tests (106 suites), 391 e2e (19 suites)**, on a database r
 
 - As designed, with one correction found while explaining the diff: the first draft wrote the reset's deletion lock **after** updating the login method, the opposite of `DELETE /me`'s order (account → login method), so the two could deadlock. The reset now takes the account lock **first**, as `updateMany` on a live account (deleted meanwhile → the same generic 400), writing the lock in that statement. The phone change already locked the account first.
 - The migration is `20261206145727_account_deletion_lock`: one nullable column, no backfill.
+
+## Amended after this piece's own final review (the user, 2026-12-07)
+
+The fresh review found two goals only partly met; the user decided:
+
+- **Goal 4, fully (#1, yes):** rotation and the new session's insert were two separate statements, so a sign-out committing between them couldn't see the new row. **Refresh and `/auth/switch` now run in one transaction that locks the account row first** (`account.updateMany({ where: { id, deletedAt: null } })`; count 0 → 401 `Invalid refresh token`), then rotate (conditionally, as before), then insert the new session. A reset, a change or a deletion (all account-first) and a refresh now run one after the other. Switching writes `lastProfileId` in the locking statement, so it's kept only if the rotation succeeds.
+- **Goal 1, fully (#2, option A):** an access token stayed valid up to 15 minutes after a sign-out-everywhere, so a signed-out phone could call `POST /devices` again and keep pushes until the 60-day prune. **`accounts.signed_out_at`** (nullable `TIMESTAMPTZ`), set to the transaction's `now` by a password reset and a number change; **the guard refuses an access token issued before it** (401), on every route. The access token carries its issue time in **milliseconds** (a custom claim, `iatMs`), since the standard `iat` (seconds) can't tell a token issued just before the sign-out from the changing device's new one issued just after, in the same second. A token without the claim counts as issued at 0. A third migration of this piece, `account_signed_out_at`.
+- **Minors 3–5:** the reset's password write is conditional (`updateMany` by id; count 0 → the generic 400, not a 500 if an unlink committed first); the stale comment above sign-up's email check is corrected; CLAUDE.md's two new conventions name their exceptions.
+- STATUS.md's claims are corrected to what the code does.
+
+Not changed: the reuse alarm still doesn't set `signed_out_at` or clear devices (the earlier non-goal); destructive owner actions after an inbox reset are a candidate for later (the review's set-aside item).
+- **Task 3 (the review fixes), as built:** as amended above, plus one correction found while writing it: the sign-out moment is read **after** the reset's and the change's account lock (a refresh holding the lock signs its new token before committing, so a moment read before waiting could be earlier than that token). Migration `20261207111647_account_signed_out_at`. Measured: **1643 unit tests (106 suites), 393 e2e (19 suites)**, on a database rebuilt from all 38 migrations.
+

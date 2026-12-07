@@ -105,3 +105,44 @@
 - [ ] **Step 6 (human):** the e2e. Expected: all green.
 - [ ] **Step 7 (Claude): the docs**, with measured counts only: STATUS.md (this follow-up piece, the app contract "re-register the push token after `PUT /me/phone`", the latest migration, the counts), CLAUDE.md (the current state; the cooldown in the conventions), the spec ("As built"), this plan (each task ✅).
 - [ ] **Step 8:** Commit and push: `feat(account-deletion)!: no deleting an account for 7 days after a reset or a number change; docs`.
+
+### Task 3: The review's fixes — refresh in one locked transaction; tokens issued before a sign-out refused (one migration) — ✅ done (unit 1643, e2e 393, measured 2026-12-07)
+
+**As built:**
+- **Ruling (found while writing it):** the reset and the change read the sign-out moment **after** taking the account lock, not at the start of the transaction, so `signedOutAt` is later than any access token a refresh holding the lock issued. The reset now locks with `{ updatedAt }`, then writes `{ signedOutAt, deletionLockedUntil }`. Pinned by unit tests that move the clock inside the lock mock.
+- **The reset's password write finding nothing throws** (rolls back) rather than returning `null`: committing would keep a sign-out and a deletion lock for a reset that didn't happen.
+- `issueSessionFor` and `revokeSession` take the client; `startSession` / `sessionResponse` serve login and sign-up unchanged.
+
+> Added 2026-12-07 after this piece's final review (spec: "Amended after this piece's own final review").
+
+**Files:**
+- Modify:
+  - `prisma/schema.prisma`: `Account.signedOutAt DateTime? @map("signed_out_at") @db.Timestamptz(6)`; a new migration `<timestamp>_account_signed_out_at` (Prisma's SQL);
+  - `src/auth/token.service.ts`: `signAccess` adds `iatMs: Date.now()`; `verifyAccess(token): Promise<{ accountId: string; profileId: string | null; issuedAtMs: number }>` (`iatMs ?? 0`);
+  - `src/auth/guards/jwt-auth.guard.ts`: both lookups also select `signedOutAt`; `signedOutAt && issuedAtMs < signedOutAt.getTime()` → 401; `request.account` stays `{ accountId, profileId }`;
+  - `src/auth/auth.service.ts`: `refresh` and `switchProfile` run lock → rotate → insert in one `$transaction`; `issueSessionFor(client, accountId, profileId)` takes the client; `revokeSession(client, tokenHash)`; the JSDoc above `isLoginEmailTaken` (minor 4);
+  - `src/auth/account-recovery.service.ts`: the account lock also sets `signedOutAt: now`; the password write is `updateMany({ where: { id: loginMethod.id } })`, count 0 → `null` (minor 3);
+  - `src/phone-change/phone-change.service.ts`: the phone write also sets `signedOutAt: now`;
+  - docs: `CLAUDE.md` (minor 5; the current state), `docs/superpowers/STATUS.md`, the spec ("As built"), this plan.
+- Test: `token.service.spec.ts`, `jwt-auth.guard.spec.ts`, `auth.service.spec.ts`, `account-recovery.service.spec.ts`, `phone-change.service.spec.ts`; e2e `test/phone-change.e2e-spec.ts`, `test/account-recovery.e2e-spec.ts`.
+
+**Interfaces:**
+- Produces: `TokenService.verifyAccess` returning `issuedAtMs`; `accounts.signed_out_at`.
+
+- [ ] **Step 1 (Claude): Write the tests.**
+  - **Token:** the access payload has `iatMs` (fake timers); `verifyAccess` returns `issuedAtMs`, and `0` when the claim is missing.
+  - **Guard:** with no company open and with one open: `signedOutAt` after the token's `issuedAtMs` → 401; before it, or `null` → allowed; `request.account` is exactly `{ accountId, profileId }`.
+  - **Refresh / switch:** inside one transaction, in this order: `account.updateMany({ where: { id: 'account-1', deletedAt: null }, … })` → the conditional rotation → `refreshToken.create`; the lock's count 0 → 401 and nothing rotated or created; switch's lock statement writes `lastProfileId: 'profile-2'`; a rotation count 0 → 401 and no new session (the transaction rolls back the lock's write).
+  - **Reset:** the lock writes `{ deletionLockedUntil, signedOutAt: now }`; the password write is `updateMany({ where: { id: 'login-1' }, data: { passwordHash } })`; count 0 → the generic 400, nothing revoked or deleted.
+  - **Change:** the phone write also has `signedOutAt: now`.
+  - **E2e:**
+    - phone change: after the change, Kim's **old** access token → 401 on `GET /auth/me` and on `POST /devices`; the new one works;
+    - password reset: the access token from before the reset → 401 on `POST /devices`.
+- [ ] **Step 2:** Run `npx jest src/auth src/phone-change`. Expected: FAIL.
+- [ ] **Step 3 (Claude): the schema**, then `npx prisma generate`, then **the code**.
+- [ ] **Step 4 (human):** `npx prisma migrate dev --name account_signed_out_at`, then again: nothing to apply.
+- [ ] **Step 5:** `npm test`, `npm run build`, and lint on the changed files. Expected: PASS.
+- [ ] **Step 6 (human):** the e2e. Expected: all green.
+- [ ] **Step 7 (Claude): the docs**, measured counts only.
+- [ ] **Step 8:** Commit and push: `fix(auth)!: a refresh can't straddle a sign-out; tokens issued before a sign-out are refused; review minors`.
+

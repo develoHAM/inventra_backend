@@ -26,13 +26,25 @@ describe('JwtAuthGuard', () => {
     status: ProfileStatus.ACTIVE,
     deletedAt: null,
     role: { code: 'OWNER' },
-    account: { deletedAt: null },
+    account: { deletedAt: null, signedOutAt: null },
     branches: [], // an owner works everywhere: no assignments
   };
 
-  /** What the access token says: the account, and the open profile (or none). */
-  const profileToken = { accountId: 'account-1', profileId: 'profile-1' };
-  const profileLessToken = { accountId: 'account-1', profileId: null };
+  /** What the access token says: the account, the open profile (or none), and when it was issued. */
+  const issuedAtMs = Date.parse('2026-12-07T00:00:00.500Z');
+  const profileToken = {
+    accountId: 'account-1',
+    profileId: 'profile-1',
+    issuedAtMs: issuedAtMs,
+  };
+  const profileLessToken = {
+    accountId: 'account-1',
+    profileId: null,
+    issuedAtMs: issuedAtMs,
+  };
+  /** A sign-out everywhere just after (or just before) the token was issued, in the same second. */
+  const signedOutAfterIssue = new Date(issuedAtMs + 200);
+  const signedOutBeforeIssue = new Date(issuedAtMs - 200);
 
   const handler = () => undefined;
   class SomeController {}
@@ -173,7 +185,7 @@ describe('JwtAuthGuard', () => {
           status: true,
           deletedAt: true,
           role: { select: { code: true } },
-          account: { select: { deletedAt: true } },
+          account: { select: { deletedAt: true, signedOutAt: true } },
           // live assignments only: ended ones, and deleted branches, don't count
           branches: {
             where: { deletedAt: null, companyStore: { deletedAt: null } },
@@ -216,6 +228,33 @@ describe('JwtAuthGuard', () => {
       await expect(guard.canActivate(contextWith(bearer()))).rejects.toThrow(
         UnauthorizedException,
       );
+    });
+
+    it('a token issued BEFORE the account was signed out everywhere (a reset, a number change) → 401, even within its 15 minutes', async () => {
+      prisma.profile.findUnique.mockResolvedValue({
+        ...activeProfile,
+        account: { deletedAt: null, signedOutAt: signedOutAfterIssue },
+      });
+
+      await expect(guard.canActivate(contextWith(bearer()))).rejects.toThrow(
+        UnauthorizedException,
+      );
+    });
+
+    it("a token issued AFTER the sign-out (the changing device's new one, same second) passes", async () => {
+      prisma.profile.findUnique.mockResolvedValue({
+        ...activeProfile,
+        account: { deletedAt: null, signedOutAt: signedOutBeforeIssue },
+      });
+      const request: ReturnType<typeof bearer> & { account?: unknown } =
+        bearer();
+
+      await expect(guard.canActivate(contextWith(request))).resolves.toBe(true);
+      // only who and which company: the issue time stays out of request.account
+      expect(request.account).toEqual({
+        accountId: 'account-1',
+        profileId: 'profile-1',
+      });
     });
 
     it('a soft-deleted profile → 401', async () => {
@@ -263,7 +302,10 @@ describe('JwtAuthGuard', () => {
   describe('a token with no profile open', () => {
     beforeEach(() => {
       tokenService.verifyAccess.mockResolvedValue(profileLessToken);
-      prisma.account.findUnique.mockResolvedValue({ deletedAt: null });
+      prisma.account.findUnique.mockResolvedValue({
+        deletedAt: null,
+        signedOutAt: null,
+      });
     });
 
     it('Review Focus 2: on a company route (unmarked) → 403 Choose a company first', async () => {
@@ -289,7 +331,35 @@ describe('JwtAuthGuard', () => {
       expect(request.profile).toBeUndefined();
       expect(prisma.account.findUnique).toHaveBeenCalledWith({
         where: { id: 'account-1' },
-        select: { deletedAt: true },
+        select: { deletedAt: true, signedOutAt: true },
+      });
+    });
+
+    it('a token issued before the account was signed out everywhere → 401 here too', async () => {
+      routeMarked({ isAccountRoute: true });
+      prisma.account.findUnique.mockResolvedValue({
+        deletedAt: null,
+        signedOutAt: signedOutAfterIssue,
+      });
+
+      await expect(guard.canActivate(contextWith(bearer()))).rejects.toThrow(
+        UnauthorizedException,
+      );
+    });
+
+    it('a token issued after the sign-out passes, with request.account exactly { accountId, profileId }', async () => {
+      routeMarked({ isAccountRoute: true });
+      prisma.account.findUnique.mockResolvedValue({
+        deletedAt: null,
+        signedOutAt: signedOutBeforeIssue,
+      });
+      const request: ReturnType<typeof bearer> & { account?: unknown } =
+        bearer();
+
+      await expect(guard.canActivate(contextWith(request))).resolves.toBe(true);
+      expect(request.account).toEqual({
+        accountId: 'account-1',
+        profileId: null,
       });
     });
 

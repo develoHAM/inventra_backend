@@ -20,8 +20,9 @@ import { AuthAccount } from '../types/auth-account';
  * fresh each time, so a deleted account or a suspended profile is shut out
  * on its very next request.
  *
- * - 401: no usable sign-in (bad token, deleted account, a profile that is
- *   not this account's or can't be opened).
+ * - 401: no usable sign-in (bad token, deleted account, a token issued
+ *   before the account's last sign-out everywhere, a profile that is not
+ *   this account's or can't be opened).
  * - 403 "Choose a company first": signed in, no company open, and the route
  *   is a company route (not marked @AccountRoute()).
  */
@@ -51,20 +52,30 @@ export class JwtAuthGuard implements CanActivate {
       throw new UnauthorizedException();
     }
 
-    let session: AuthAccount;
+    let verified: AuthAccount & { issuedAtMs: number };
     try {
-      session = await this.tokenService.verifyAccess(token);
+      verified = await this.tokenService.verifyAccess(token);
     } catch {
       throw new UnauthorizedException();
     }
+    // who and which company: the issue time is only for the check below
+    const session: AuthAccount = {
+      accountId: verified.accountId,
+      profileId: verified.profileId,
+    };
 
     if (session.profileId === null) {
-      // Signed in, no company open: only the account has to be alive…
+      // Signed in, no company open: only the account has to be alive, and
+      // not signed out everywhere since this token was issued…
       const account = await this.prisma.account.findUnique({
         where: { id: session.accountId },
-        select: { deletedAt: true },
+        select: { deletedAt: true, signedOutAt: true },
       });
-      if (!account || account.deletedAt) {
+      if (
+        !account ||
+        account.deletedAt ||
+        this.issuedBeforeSignOut(verified.issuedAtMs, account.signedOutAt)
+      ) {
         throw new UnauthorizedException();
       }
 
@@ -97,6 +108,7 @@ export class JwtAuthGuard implements CanActivate {
         account: {
           select: {
             deletedAt: true,
+            signedOutAt: true,
           },
         },
         // Where they work, read fresh like the role: adding or removing a
@@ -117,6 +129,12 @@ export class JwtAuthGuard implements CanActivate {
       // another account, whatever the token says.
       profile.accountId !== session.accountId ||
       profile.account.deletedAt ||
+      // signed out everywhere (a password reset, a number change) since
+      // this token was issued: it's one of the sessions that just ended
+      this.issuedBeforeSignOut(
+        verified.issuedAtMs,
+        profile.account.signedOutAt,
+      ) ||
       profile.deletedAt ||
       // Only these statuses keep a session (login checks the same two):
       // a pending member may wait for approval; suspended, rejected and
@@ -143,6 +161,18 @@ export class JwtAuthGuard implements CanActivate {
     request.profile = authenticatedProfile;
 
     return true;
+  }
+
+  /**
+   * Was this access token issued before the account's last sign-out
+   * everywhere? Then it belongs to a session that ended, even though its
+   * 15 minutes haven't run out. Compared in milliseconds (`iatMs`).
+   */
+  private issuedBeforeSignOut(
+    issuedAtMs: number,
+    signedOutAt: Date | null,
+  ): boolean {
+    return signedOutAt !== null && issuedAtMs < signedOutAt.getTime();
   }
 
   /** Is this route (its handler, else its controller class) marked with `key`? */

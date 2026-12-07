@@ -52,8 +52,13 @@ export class AuthService {
   /**
    * Our access + refresh tokens: a new session of the account, with this
    * company profile open (null = none). The refresh row remembers which.
+   * `client`: `this.prisma`, or the transaction a refresh or a switch runs in.
    */
-  private async issueSessionFor(accountId: string, profileId: string | null) {
+  private async issueSessionFor(
+    client: Prisma.TransactionClient,
+    accountId: string,
+    profileId: string | null,
+  ) {
     const accessToken = await this.tokenService.signAccess({
       accountId: accountId,
       profileId: profileId,
@@ -61,7 +66,7 @@ export class AuthService {
     const { token: refreshToken, expiresAt } =
       await this.tokenService.signRefresh(accountId);
 
-    await this.prisma.refreshToken.create({
+    await client.refreshToken.create({
       data: {
         accountId: accountId,
         profileId: profileId,
@@ -82,7 +87,20 @@ export class AuthService {
     accountId: string,
     profile: OpenProfileSummary | null,
   ): Promise<SessionResponse> {
-    const tokens = await this.issueSessionFor(accountId, profile?.id ?? null);
+    const tokens = await this.issueSessionFor(
+      this.prisma,
+      accountId,
+      profile?.id ?? null,
+    );
+    return this.sessionResponse(accountId, profile, tokens);
+  }
+
+  /** The tokens, the open profile, and the company dropdown. */
+  private async sessionResponse(
+    accountId: string,
+    profile: OpenProfileSummary | null,
+    tokens: { accessToken: string; refreshToken: string },
+  ): Promise<SessionResponse> {
     const companies = await this.accounts.listCompanies(accountId);
     return {
       accessToken: tokens.accessToken,
@@ -100,7 +118,7 @@ export class AuthService {
     });
   }
 
-  /** Password signups only: the login email must not be any login method's email. */
+  /** Password signups only: the login email must not be another password login's. */
   private async isLoginEmailTaken(
     credentials: AccountSignupCredentials,
   ): Promise<boolean> {
@@ -345,8 +363,11 @@ export class AuthService {
    * another use of this same token) revoked it since findLiveSession read
    * it, nothing matches → 401, and no new session is issued.
    */
-  private async revokeSession(tokenHash: string) {
-    const rotated = await this.prisma.refreshToken.updateMany({
+  private async revokeSession(
+    client: Prisma.TransactionClient,
+    tokenHash: string,
+  ) {
+    const rotated = await client.refreshToken.updateMany({
       where: { tokenHash: tokenHash, revokedAt: null },
       data: {
         revokedAt: new Date(),
@@ -378,8 +399,39 @@ export class AuthService {
         session.account.lastProfileId,
       ));
 
-    await this.revokeSession(session.tokenHash);
-    return this.startSession(session.accountId, profile);
+    return this.rotateSession(session, profile, { updatedAt: new Date() });
+  }
+
+  /**
+   * Refresh and switch end here, in ONE transaction: the account lock first
+   * (the order a password reset, a number change and DELETE /me take theirs
+   * in), then the rotation, then the new session's insert. A sign-out
+   * everywhere therefore lands wholly before (the rotation finds the token
+   * revoked → 401) or wholly after (it sees, and revokes, the new session).
+   * `lockData` is what the locking write records: a switch remembers the
+   * chosen company there, so a failed rotation forgets it too.
+   */
+  private async rotateSession(
+    session: { accountId: string; tokenHash: string },
+    profile: OpenProfileSummary | null,
+    lockData: { updatedAt: Date } | { lastProfileId: string },
+  ): Promise<SessionResponse> {
+    const tokens = await this.prisma.$transaction(async (transaction) => {
+      const locked = await transaction.account.updateMany({
+        where: { id: session.accountId, deletedAt: null },
+        data: lockData,
+      });
+      if (locked.count === 0) {
+        throw new UnauthorizedException('Invalid refresh token'); // deleted meanwhile
+      }
+      await this.revokeSession(transaction, session.tokenHash);
+      return this.issueSessionFor(
+        transaction,
+        session.accountId,
+        profile?.id ?? null,
+      );
+    });
+    return this.sessionResponse(session.accountId, profile, tokens);
   }
 
   /**
@@ -405,14 +457,12 @@ export class AuthService {
       throw new NotFoundException('Company profile not found');
     }
 
-    await this.revokeSession(session.tokenHash);
-    // Only switching writes this: a refresh that had to fall back must not
-    // overwrite the company the person last CHOSE.
-    await this.prisma.account.update({
-      where: { id: account.accountId },
-      data: { lastProfileId: profile.id },
+    // Only switching writes lastProfileId (a refresh that had to fall back
+    // must not overwrite the company the person last CHOSE); the locking
+    // write records it, so a failed rotation forgets it with the rest.
+    return this.rotateSession(session, profile, {
+      lastProfileId: profile.id,
     });
-    return this.startSession(account.accountId, profile);
   }
 
   /** GET /auth/me: the sign-in, and the company profile open (null = none). */

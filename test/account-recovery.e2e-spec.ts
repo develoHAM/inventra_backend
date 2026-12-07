@@ -233,9 +233,13 @@ describe('Account recovery (e2e)', () => {
       await login(ownerEmail, oldPassword).expect(201); // unchanged
     });
 
+    // the access token of a device signed in before the reset
+    let accessBeforeReset: string;
+
     it('(a device that gets pushes, registered before the reset)', async () => {
       const session = (await login(ownerEmail, oldPassword).expect(201))
         .body as { accessToken: string };
+      accessBeforeReset = session.accessToken;
 
       await request(http)
         .post('/devices')
@@ -308,6 +312,17 @@ describe('Account recovery (e2e)', () => {
           },
         }),
       );
+    });
+
+    it("an access token from before the reset is refused (401), so that phone can't sign back up for pushes", async () => {
+      await request(http)
+        .post('/devices')
+        .set('Authorization', `Bearer ${accessBeforeReset}`)
+        .send({ token: 'ar-owner-phone', platform: 'ANDROID' })
+        .expect(401);
+      expect(
+        await prisma.deviceToken.count({ where: { token: 'ar-owner-phone' } }),
+      ).toBe(0);
     });
 
     it('the owner is emailed "password changed" through the queue', async () => {

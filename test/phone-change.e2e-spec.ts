@@ -196,6 +196,22 @@ describe('Changing your phone number (e2e)', () => {
         .expect(201);
     });
 
+    it("an access token from BEFORE the change is refused everywhere (401), so a signed-out phone can't sign back up for pushes; the new one works", async () => {
+      await request(http)
+        .get('/auth/me')
+        .set('Authorization', `Bearer ${kim.accessToken}`)
+        .expect(401);
+      await request(http)
+        .post('/devices')
+        .set('Authorization', `Bearer ${kim.accessToken}`)
+        .send({ token: 'pc-thief-phone', platform: 'ANDROID' })
+        .expect(401);
+      await request(http)
+        .get('/auth/me')
+        .set('Authorization', `Bearer ${kimNewAccess}`)
+        .expect(200);
+    });
+
     it('the claims follow: the new number is claimed, the old one released (free for someone else)', async () => {
       await expect(claimOf(kimNewPhone)).resolves.toEqual({
         accountId: kimAccountId,

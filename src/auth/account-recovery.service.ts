@@ -120,33 +120,48 @@ export class AccountRecoveryService {
 
       // The account lock FIRST (account → login method, the order DELETE /me
       // takes them in, so the two can't deadlock), on a live account only.
-      // The same write starts the 7 days without deletion: a reset needs
-      // only the inbox, so the real owner gets time to see the alerts.
       const locked = await transaction.account.updateMany({
         where: { id: loginMethod.accountId, deletedAt: null },
-        data: {
-          deletionLockedUntil: new Date(
-            Date.now() + DELETION_LOCK_DAYS * 24 * 60 * 60 * 1000,
-          ),
-        },
+        data: { updatedAt: new Date() },
       });
       if (locked.count === 0) {
         return null; // deleted since the lookup: the same answer as no login
       }
 
-      await transaction.accountLoginMethod.update({
+      // The sign-out moment, read only now that we hold the lock: later
+      // than any access token a refresh holding it before us issued. The
+      // guard refuses every token issued before it; and the 7 days without
+      // deletion start (a reset needs only the inbox, so the real owner
+      // gets time to see the alerts).
+      const now = new Date();
+      await transaction.account.update({
+        where: { id: loginMethod.accountId },
+        data: {
+          signedOutAt: now,
+          deletionLockedUntil: new Date(
+            now.getTime() + DELETION_LOCK_DAYS * 24 * 60 * 60 * 1000,
+          ),
+        },
+      });
+
+      const changed = await transaction.accountLoginMethod.updateMany({
         where: { id: loginMethod.id },
         data: { passwordHash: passwordHash },
       });
+      if (changed.count === 0) {
+        // unlinked between the lookup and our lock: refuse with the same
+        // words, and roll back (no sign-out or lock for a reset that wasn't)
+        throw new BadRequestException('Invalid or expired email verification');
+      }
       // Log out every device of the account, whichever company each had
-      // open: refresh tokens stop working now; issued access tokens expire on
-      // their own (15 min).
+      // open: refresh tokens stop working now, and access tokens issued
+      // before `now` are refused by the guard.
       // SIGNED_OUT (on purpose): an old device presenting its token later
       // gets a plain 401, and can't end the session opened after the reset.
       await transaction.refreshToken.updateMany({
         where: { accountId: loginMethod.accountId, revokedAt: null },
         data: {
-          revokedAt: new Date(),
+          revokedAt: now,
           revokedReason: RefreshTokenRevokedReason.SIGNED_OUT,
         },
       });

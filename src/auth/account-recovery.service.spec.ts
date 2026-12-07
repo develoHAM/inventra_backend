@@ -14,10 +14,10 @@ import { NotificationEvent } from '../notifications/notification-events';
 describe('AccountRecoveryService', () => {
   let service: AccountRecoveryService;
   let tx: {
-    accountLoginMethod: { findFirst: jest.Mock; update: jest.Mock };
+    accountLoginMethod: { findFirst: jest.Mock; updateMany: jest.Mock };
     refreshToken: { updateMany: jest.Mock };
     deviceToken: { findMany: jest.Mock; deleteMany: jest.Mock };
-    account: { updateMany: jest.Mock };
+    account: { updateMany: jest.Mock; update: jest.Mock };
   };
   let prisma: {
     emailLookup: { count: jest.Mock; create: jest.Mock };
@@ -39,14 +39,17 @@ describe('AccountRecoveryService', () => {
           id: 'login-1',
           accountId: 'account-1',
         }),
-        update: jest.fn().mockResolvedValue({}),
+        updateMany: jest.fn().mockResolvedValue({ count: 1 }),
       },
       refreshToken: { updateMany: jest.fn().mockResolvedValue({ count: 2 }) },
       deviceToken: {
         findMany: jest.fn().mockResolvedValue([{ token: 'old-phone' }]),
         deleteMany: jest.fn().mockResolvedValue({ count: 1 }),
       },
-      account: { updateMany: jest.fn().mockResolvedValue({ count: 1 }) },
+      account: {
+        updateMany: jest.fn().mockResolvedValue({ count: 1 }),
+        update: jest.fn().mockResolvedValue({}),
+      },
     };
     prisma = {
       emailLookup: {
@@ -213,13 +216,28 @@ describe('AccountRecoveryService', () => {
       });
     });
 
-    it('stores the new hash on that login method', async () => {
+    it('stores the new hash on that login method (a conditional write)', async () => {
       await service.resetPassword(input);
 
-      expect(tx.accountLoginMethod.update).toHaveBeenCalledWith({
+      expect(tx.accountLoginMethod.updateMany).toHaveBeenCalledWith({
         where: { id: 'login-1' },
         data: { passwordHash: 'new-hash' },
       });
+    });
+
+    it('the password login vanished meanwhile (unlinked before our lock) → the same generic 400, rolled back: no lock or sign-out left behind', async () => {
+      tx.accountLoginMethod.updateMany.mockResolvedValue({ count: 0 });
+
+      await expect(service.resetPassword(input)).rejects.toThrow(
+        new BadRequestException('Invalid or expired email verification'),
+      );
+      expect(tx.refreshToken.updateMany).not.toHaveBeenCalled();
+      expect(tx.deviceToken.deleteMany).not.toHaveBeenCalled();
+      expect(eventEmitter.emit).not.toHaveBeenCalled();
+      // thrown inside: the account lock's writes roll back with everything
+      await expect(prisma.$transaction.mock.results[0].value).rejects.toThrow(
+        BadRequestException,
+      );
     });
 
     it('revokes every active refresh token of that account (all devices logged out)', async () => {
@@ -253,25 +271,56 @@ describe('AccountRecoveryService', () => {
       );
     });
 
-    it('takes the account lock FIRST, on a live account only (account → login method: the order DELETE /me uses), writing the 7-day deletion lock', async () => {
+    it('takes the account lock FIRST, on a live account only (account → login method: the order DELETE /me uses)', async () => {
       await service.resetPassword(input);
 
       expect(tx.account.updateMany).toHaveBeenCalledWith({
         where: { id: 'account-1', deletedAt: null },
-        data: { deletionLockedUntil: new Date('2026-12-11T10:00:00.000Z') }, // now + 7 days
+        data: { updatedAt: now },
       });
       expect(tx.account.updateMany.mock.invocationCallOrder[0]).toBeLessThan(
-        tx.accountLoginMethod.update.mock.invocationCallOrder[0],
+        tx.accountLoginMethod.updateMany.mock.invocationCallOrder[0],
+      );
+    });
+
+    it('then records the sign-out moment (access tokens issued before it stop working) and the 7-day deletion lock', async () => {
+      await service.resetPassword(input);
+
+      expect(tx.account.update).toHaveBeenCalledWith({
+        where: { id: 'account-1' },
+        data: {
+          signedOutAt: now,
+          deletionLockedUntil: new Date('2026-12-11T10:00:00.000Z'), // now + 7 days
+        },
+      });
+    });
+
+    it('takes that moment AFTER the lock is held: later than any token a refresh holding the lock issued while we waited', async () => {
+      const afterTheWait = new Date('2026-12-04T10:00:03.000Z');
+      tx.account.updateMany.mockImplementation(() => {
+        jest.setSystemTime(afterTheWait); // the lock made us wait 3 s
+        return Promise.resolve({ count: 1 });
+      });
+
+      await service.resetPassword(input);
+
+      expect(tx.account.update).toHaveBeenCalledWith(
+        expect.objectContaining({
+          data: expect.objectContaining({
+            signedOutAt: afterTheWait,
+          }) as unknown,
+        }),
       );
     });
 
     it('the account was deleted meanwhile (the lock matched nothing) → the same generic 400, nothing changed', async () => {
       tx.account.updateMany.mockResolvedValue({ count: 0 });
+      // (the sign-out moment isn't recorded either: see below)
 
       await expect(service.resetPassword(input)).rejects.toThrow(
         new BadRequestException('Invalid or expired email verification'),
       );
-      expect(tx.accountLoginMethod.update).not.toHaveBeenCalled();
+      expect(tx.accountLoginMethod.updateMany).not.toHaveBeenCalled();
       expect(tx.refreshToken.updateMany).not.toHaveBeenCalled();
       expect(tx.deviceToken.deleteMany).not.toHaveBeenCalled();
       expect(eventEmitter.emit).not.toHaveBeenCalled();
@@ -299,7 +348,7 @@ describe('AccountRecoveryService', () => {
       await expect(service.resetPassword(input)).rejects.toThrow(
         new BadRequestException('Invalid or expired email verification'),
       );
-      expect(tx.accountLoginMethod.update).not.toHaveBeenCalled();
+      expect(tx.accountLoginMethod.updateMany).not.toHaveBeenCalled();
       expect(tx.refreshToken.updateMany).not.toHaveBeenCalled();
       expect(tx.deviceToken.deleteMany).not.toHaveBeenCalled();
       expect(tx.account.updateMany).not.toHaveBeenCalled(); // no lock either
@@ -319,7 +368,7 @@ describe('AccountRecoveryService', () => {
         BadRequestException,
       );
       expect(tx.accountLoginMethod.findFirst).not.toHaveBeenCalled();
-      expect(tx.accountLoginMethod.update).not.toHaveBeenCalled();
+      expect(tx.accountLoginMethod.updateMany).not.toHaveBeenCalled();
       expect(eventEmitter.emit).not.toHaveBeenCalled();
     });
 
