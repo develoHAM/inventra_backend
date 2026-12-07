@@ -65,7 +65,12 @@
 - [ ] **Step 5 (human):** the e2e. Expected: all green.
 - [ ] **Step 6:** Commit and push: `fix(auth): sign-ins serialize with sign-outs; the reuse alarm signs out everywhere`.
 
-### Task 2: Device registration under the lock; join and create refuse a deleted account (no migration)
+### Task 2: Device registration under the lock; join and create refuse a deleted account (no migration) — ✅ done (unit 1662, e2e 393, measured 2026-12-08)
+
+**As built:** as planned.
+- The decorator's own test is in `account-decorators.spec.ts`, beside `@CurrentAccount()`.
+- The guard now types its request (`getRequest<{ headers, account?, profile?, accessTokenIssuedAtMs? }>()`), so the new assignment isn't an unsafe member access; the whole guard file is lint-clean.
+- A create refused for a deleted account goes through the existing `.catch`, which deletes the uploaded certificate.
 
 **Files:**
 - Create: `src/auth/decorators/access-token-issued-at.decorator.ts` (`AccessTokenIssuedAt()`, reading `request.accessTokenIssuedAtMs`).

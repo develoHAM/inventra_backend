@@ -3,6 +3,7 @@ import {
   Inject,
   Injectable,
   Logger,
+  UnauthorizedException,
 } from '@nestjs/common';
 import { PrismaService } from '../prisma/prisma.service';
 import { DevicePlatform } from '../generated/prisma/enums';
@@ -28,6 +29,7 @@ export class DevicesService {
   async register(
     accountId: string,
     input: { token: string; platform: DevicePlatform },
+    tokenIssuedAtMs: number,
   ): Promise<void> {
     // Fail open: if the provider can't answer, store the token anyway —
     // missing every push until the next launch would be worse.
@@ -43,19 +45,38 @@ export class DevicesService {
       throw new BadRequestException('Invalid device token');
     }
 
-    await this.prisma.deviceToken.upsert({
-      where: { token: input.token },
-      create: {
-        accountId: accountId,
-        token: input.token,
-        platform: input.platform,
-        lastSeenAt: new Date(),
-      },
-      update: {
-        accountId: accountId,
-        platform: input.platform,
-        lastSeenAt: new Date(),
-      },
+    await this.prisma.$transaction(async (transaction) => {
+      // The account lock first, on a live account, reading its last sign-out
+      // everywhere. A reset (or a number change, or the reuse alarm) holding
+      // the lock is waited for, so a token it signed out can't slip a device
+      // in after its delete: the guard checked before that sign-out committed.
+      const [account] = await transaction.account.updateManyAndReturn({
+        where: { id: accountId, deletedAt: null },
+        data: { updatedAt: new Date() },
+        select: { signedOutAt: true },
+      });
+      if (
+        !account ||
+        (account.signedOutAt !== null &&
+          tokenIssuedAtMs < account.signedOutAt.getTime())
+      ) {
+        throw new UnauthorizedException();
+      }
+
+      await transaction.deviceToken.upsert({
+        where: { token: input.token },
+        create: {
+          accountId: accountId,
+          token: input.token,
+          platform: input.platform,
+          lastSeenAt: new Date(),
+        },
+        update: {
+          accountId: accountId,
+          platform: input.platform,
+          lastSeenAt: new Date(),
+        },
+      });
     });
   }
 

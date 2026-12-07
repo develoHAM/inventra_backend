@@ -2,6 +2,7 @@ import { ExecutionContext } from '@nestjs/common';
 import { ROUTE_ARGS_METADATA } from '@nestjs/common/constants';
 import { ACCOUNT_ROUTE_KEY, AccountRoute } from './account-route.decorator';
 import { CurrentAccount } from './current-account.decorator';
+import { AccessTokenIssuedAt } from './access-token-issued-at.decorator';
 
 describe('@AccountRoute()', () => {
   it('marks a route with ACCOUNT_ROUTE_KEY = true, like @Public() marks IS_PUBLIC_KEY', () => {
@@ -55,5 +56,40 @@ describe('@CurrentAccount()', () => {
       accountId: 'account-1',
       profileId: null,
     });
+  });
+});
+
+describe('@AccessTokenIssuedAt()', () => {
+  function factoryOf(): (data: unknown, context: ExecutionContext) => unknown {
+    class SomeController {
+      handler(@AccessTokenIssuedAt() issuedAtMs: number) {
+        return issuedAtMs;
+      }
+    }
+    const args = Reflect.getMetadata(
+      ROUTE_ARGS_METADATA,
+      SomeController,
+      'handler',
+    ) as Record<
+      string,
+      { factory: (data: unknown, context: ExecutionContext) => unknown }
+    >;
+    return args[Object.keys(args)[0]].factory;
+  }
+
+  const contextWith = (request: unknown) =>
+    ({
+      switchToHttp: () => ({ getRequest: () => request }),
+    }) as unknown as ExecutionContext;
+
+  it("returns the access token's issue time in ms (request.accessTokenIssuedAtMs, set by the guard)", () => {
+    const request = {
+      account: { accountId: 'account-1', profileId: null },
+      accessTokenIssuedAtMs: 1_765_000_000_123,
+    };
+
+    expect(factoryOf()(undefined, contextWith(request))).toBe(
+      1_765_000_000_123,
+    );
   });
 });

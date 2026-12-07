@@ -8,6 +8,7 @@ import {
   Post,
 } from '@nestjs/common';
 import { CurrentAccount } from '../auth/decorators/current-account.decorator';
+import { AccessTokenIssuedAt } from '../auth/decorators/access-token-issued-at.decorator';
 import { AccountRoute } from '../auth/decorators/account-route.decorator';
 import type { AuthAccount } from '../auth/types/auth-account';
 import { DevicesService } from './devices.service';
@@ -26,11 +27,13 @@ export class DevicesController {
   register(
     @CurrentAccount() caller: AuthAccount,
     @Body() dto: RegisterDeviceDto,
+    @AccessTokenIssuedAt() tokenIssuedAtMs: number,
   ) {
-    return this.devices.register(caller.accountId, {
-      token: dto.token,
-      platform: dto.platform,
-    });
+    return this.devices.register(
+      caller.accountId,
+      { token: dto.token, platform: dto.platform },
+      tokenIssuedAtMs,
+    );
   }
 
   @Delete(':token')

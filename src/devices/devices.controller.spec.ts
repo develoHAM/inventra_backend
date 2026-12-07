@@ -44,16 +44,18 @@ describe('DevicesController', () => {
     expect(metadata(HTTP_CODE_METADATA, method)).toBe(HttpStatus.NO_CONTENT);
   });
 
-  it("registers the token for the caller's account (from the JWT, never the body)", async () => {
-    await controller.register(caller, {
-      token: 'fcm-token-abc',
-      platform: DevicePlatform.IOS,
-    });
+  it("registers the token for the caller's account (from the JWT, never the body), with the access token's issue time for the re-check", async () => {
+    await controller.register(
+      caller,
+      { token: 'fcm-token-abc', platform: DevicePlatform.IOS },
+      1_765_000_000_123,
+    );
 
-    expect(devices.register).toHaveBeenCalledWith('account-1', {
-      token: 'fcm-token-abc',
-      platform: DevicePlatform.IOS,
-    });
+    expect(devices.register).toHaveBeenCalledWith(
+      'account-1',
+      { token: 'fcm-token-abc', platform: DevicePlatform.IOS },
+      1_765_000_000_123,
+    );
   });
 
   it("unregisters the token from the caller's account", async () => {

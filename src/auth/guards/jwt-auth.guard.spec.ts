@@ -257,6 +257,15 @@ describe('JwtAuthGuard', () => {
       });
     });
 
+    it("also puts the token's issue time on the request (for routes that re-check it under a lock), separately from request.account", async () => {
+      const request: ReturnType<typeof bearer> & {
+        accessTokenIssuedAtMs?: unknown;
+      } = bearer();
+
+      await expect(guard.canActivate(contextWith(request))).resolves.toBe(true);
+      expect(request.accessTokenIssuedAtMs).toBe(issuedAtMs);
+    });
+
     it('a soft-deleted profile → 401', async () => {
       prisma.profile.findUnique.mockResolvedValue({
         ...activeProfile,
@@ -361,6 +370,16 @@ describe('JwtAuthGuard', () => {
         accountId: 'account-1',
         profileId: null,
       });
+    });
+
+    it("also puts the token's issue time on the request here", async () => {
+      routeMarked({ isAccountRoute: true });
+      const request: ReturnType<typeof bearer> & {
+        accessTokenIssuedAtMs?: unknown;
+      } = bearer();
+
+      await expect(guard.canActivate(contextWith(request))).resolves.toBe(true);
+      expect(request.accessTokenIssuedAtMs).toBe(issuedAtMs);
     });
 
     it('reads @AccountRoute() from the handler first, then the controller class', async () => {

@@ -1,4 +1,8 @@
-import { BadRequestException, Logger } from '@nestjs/common';
+import {
+  BadRequestException,
+  Logger,
+  UnauthorizedException,
+} from '@nestjs/common';
 import { DevicesService } from './devices.service';
 import { DevicePlatform } from '../generated/prisma/enums';
 
@@ -10,6 +14,12 @@ describe('DevicesService', () => {
       deleteMany: jest.Mock;
       findMany: jest.Mock;
     };
+    $transaction: jest.Mock;
+  };
+  /** The registration's transaction: the account lock, then the upsert. */
+  let tx: {
+    account: { updateManyAndReturn: jest.Mock };
+    deviceToken: { upsert: jest.Mock };
   };
 
   let push: { isValidToken: jest.Mock };
@@ -18,12 +28,23 @@ describe('DevicesService', () => {
 
   beforeEach(() => {
     jest.useFakeTimers({ now: now });
+    tx = {
+      account: {
+        updateManyAndReturn: jest
+          .fn()
+          .mockResolvedValue([{ signedOutAt: null }]),
+      },
+      deviceToken: { upsert: jest.fn().mockResolvedValue({}) },
+    };
     prisma = {
       deviceToken: {
         upsert: jest.fn().mockResolvedValue({}),
         deleteMany: jest.fn().mockResolvedValue({ count: 1 }),
         findMany: jest.fn().mockResolvedValue([]),
       },
+      $transaction: jest.fn((work: (client: typeof tx) => Promise<unknown>) =>
+        work(tx),
+      ),
     };
     push = { isValidToken: jest.fn().mockResolvedValue(true) };
     service = new DevicesService(prisma as any, push as any);
@@ -36,13 +57,65 @@ describe('DevicesService', () => {
   });
 
   describe('register', () => {
-    it("upserts by token: creates it for the caller's account, or moves an existing one to it", async () => {
-      await service.register('account-1', {
-        token: 'fcm-token-abc',
-        platform: DevicePlatform.ANDROID,
-      });
+    /** The access token's issue time (ms): a minute ago. */
+    const issuedAtMs = now.getTime() - 60 * 1000;
+    const register = (tokenIssuedAtMs: number) =>
+      service.register(
+        'account-1',
+        { token: 'fcm-token-abc', platform: DevicePlatform.ANDROID },
+        tokenIssuedAtMs,
+      );
 
-      expect(prisma.deviceToken.upsert).toHaveBeenCalledWith({
+    it('locks the live account first, in ONE transaction with the upsert, reading its last sign-out (a reset holding the lock is waited for)', async () => {
+      await register(issuedAtMs);
+
+      expect(tx.account.updateManyAndReturn).toHaveBeenCalledWith({
+        where: { id: 'account-1', deletedAt: null },
+        data: { updatedAt: now },
+        select: { signedOutAt: true },
+      });
+      expect(
+        tx.account.updateManyAndReturn.mock.invocationCallOrder[0],
+      ).toBeLessThan(tx.deviceToken.upsert.mock.invocationCallOrder[0]);
+      // the provider (a network call) is asked before, outside the lock
+      expect(push.isValidToken.mock.invocationCallOrder[0]).toBeLessThan(
+        prisma.$transaction.mock.invocationCallOrder[0],
+      );
+    });
+
+    it("a token issued BEFORE the account was signed out everywhere → 401, nothing stored (a signed-out phone can't sign back up)", async () => {
+      tx.account.updateManyAndReturn.mockResolvedValue([
+        { signedOutAt: new Date(issuedAtMs + 1) },
+      ]);
+
+      await expect(register(issuedAtMs)).rejects.toThrow(UnauthorizedException);
+      expect(tx.deviceToken.upsert).not.toHaveBeenCalled();
+    });
+
+    it("a token issued AFTER the sign-out (the changing device's new one) → stored", async () => {
+      tx.account.updateManyAndReturn.mockResolvedValue([
+        { signedOutAt: new Date(issuedAtMs - 1) },
+      ]);
+
+      await expect(register(issuedAtMs)).resolves.toBeUndefined();
+      expect(tx.deviceToken.upsert).toHaveBeenCalled();
+    });
+
+    it('a deleted account (the lock matched nothing) → 401, nothing stored', async () => {
+      tx.account.updateManyAndReturn.mockResolvedValue([]);
+
+      await expect(register(issuedAtMs)).rejects.toThrow(UnauthorizedException);
+      expect(tx.deviceToken.upsert).not.toHaveBeenCalled();
+    });
+
+    it("upserts by token: creates it for the caller's account, or moves an existing one to it", async () => {
+      await service.register(
+        'account-1',
+        { token: 'fcm-token-abc', platform: DevicePlatform.ANDROID },
+        issuedAtMs,
+      );
+
+      expect(tx.deviceToken.upsert).toHaveBeenCalledWith({
         where: { token: 'fcm-token-abc' },
         create: {
           accountId: 'account-1',
@@ -60,14 +133,15 @@ describe('DevicesService', () => {
     });
 
     it('validates the token with the push sender before storing it', async () => {
-      await service.register('account-1', {
-        token: 'fcm-token-abc',
-        platform: DevicePlatform.ANDROID,
-      });
+      await service.register(
+        'account-1',
+        { token: 'fcm-token-abc', platform: DevicePlatform.ANDROID },
+        issuedAtMs,
+      );
 
       expect(push.isValidToken).toHaveBeenCalledWith('fcm-token-abc');
       expect(push.isValidToken.mock.invocationCallOrder[0]).toBeLessThan(
-        prisma.deviceToken.upsert.mock.invocationCallOrder[0],
+        tx.deviceToken.upsert.mock.invocationCallOrder[0],
       );
     });
 
@@ -75,33 +149,45 @@ describe('DevicesService', () => {
       push.isValidToken.mockResolvedValue(false);
 
       await expect(
-        service.register('account-1', {
-          token: 'garbage',
-          platform: DevicePlatform.WEB,
-        }),
+        service.register(
+          'account-1',
+          {
+            token: 'garbage',
+            platform: DevicePlatform.WEB,
+          },
+          issuedAtMs,
+        ),
       ).rejects.toThrow(new BadRequestException('Invalid device token'));
-      expect(prisma.deviceToken.upsert).not.toHaveBeenCalled();
+      expect(tx.deviceToken.upsert).not.toHaveBeenCalled();
     });
 
     it('FCM unreachable → fail open: store it anyway (and warn)', async () => {
       push.isValidToken.mockRejectedValue(new Error('server-unavailable'));
 
       await expect(
-        service.register('account-1', {
-          token: 'fcm-token-abc',
-          platform: DevicePlatform.IOS,
-        }),
+        service.register(
+          'account-1',
+          {
+            token: 'fcm-token-abc',
+            platform: DevicePlatform.IOS,
+          },
+          issuedAtMs,
+        ),
       ).resolves.toBeUndefined();
-      expect(prisma.deviceToken.upsert).toHaveBeenCalled();
+      expect(tx.deviceToken.upsert).toHaveBeenCalled();
       expect(Logger.prototype.warn).toHaveBeenCalled();
     });
 
     it('resolves with nothing (the route answers 204)', async () => {
       await expect(
-        service.register('account-1', {
-          token: 'fcm-token-abc',
-          platform: DevicePlatform.WEB,
-        }),
+        service.register(
+          'account-1',
+          {
+            token: 'fcm-token-abc',
+            platform: DevicePlatform.WEB,
+          },
+          issuedAtMs,
+        ),
       ).resolves.toBeUndefined();
     });
   });

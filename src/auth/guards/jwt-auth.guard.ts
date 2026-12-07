@@ -39,7 +39,12 @@ export class JwtAuthGuard implements CanActivate {
       return true;
     }
 
-    const request = context.switchToHttp().getRequest();
+    const request = context.switchToHttp().getRequest<{
+      headers: { authorization?: string };
+      account?: AuthAccount;
+      profile?: AuthProfile;
+      accessTokenIssuedAtMs?: number;
+    }>();
     const authorizationHeader = request.headers.authorization;
 
     if (!authorizationHeader) {
@@ -85,6 +90,8 @@ export class JwtAuthGuard implements CanActivate {
       }
 
       request.account = session;
+      // for a route that re-checks it under the account lock (@AccessTokenIssuedAt)
+      request.accessTokenIssuedAtMs = verified.issuedAtMs;
       return true;
     }
 
@@ -159,6 +166,8 @@ export class JwtAuthGuard implements CanActivate {
 
     request.account = session;
     request.profile = authenticatedProfile;
+    // for a route that re-checks it under the account lock (@AccessTokenIssuedAt)
+    request.accessTokenIssuedAtMs = verified.issuedAtMs;
 
     return true;
   }

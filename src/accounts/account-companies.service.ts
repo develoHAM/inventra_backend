@@ -6,6 +6,7 @@ import {
   Injectable,
   Logger,
   NotFoundException,
+  UnauthorizedException,
 } from '@nestjs/common';
 import { EventEmitter2 } from '@nestjs/event-emitter';
 import { randomUUID } from 'node:crypto';
@@ -103,6 +104,16 @@ export class AccountCompaniesService {
     // ③ The proof (if sent) and the profile, together: only now does a
     // transaction start, after the 404 above has saved its attempt row.
     const profile = await this.prisma.$transaction(async (transaction) => {
+      // The account lock first, on a live account: a DELETE /me running now
+      // finishes first (it leaves every company), then this matches nothing,
+      // so no waiting profile is left on a deleted account.
+      const locked = await transaction.account.updateMany({
+        where: { id: accountId, deletedAt: null },
+        data: { updatedAt: new Date() },
+      });
+      if (locked.count === 0) {
+        throw new UnauthorizedException(); // deleted since the guard let this request in
+      }
       const contactEmail = await this.spendContactEmailProof(transaction, dto);
       // One current profile per account per company: the partial unique
       // index UQ_profiles_account_company decides, even for two joins at once.
@@ -227,10 +238,15 @@ export class AccountCompaniesService {
       // ① Lock this account's row by writing it, THEN count. Of two
       // creates at once, the second waits here until the first commits;
       // its count then sees the first's waiting company → 409.
-      await transaction.account.updateMany({
-        where: { id: accountId },
+      // On a live account only: a DELETE /me running now finishes first,
+      // then this matches nothing (no company for a deleted account).
+      const locked = await transaction.account.updateMany({
+        where: { id: accountId, deletedAt: null },
         data: { updatedAt: new Date() },
       });
+      if (locked.count === 0) {
+        throw new UnauthorizedException(); // deleted since the guard let this request in
+      }
       const waiting = await transaction.profile.count({
         where: {
           accountId: accountId,

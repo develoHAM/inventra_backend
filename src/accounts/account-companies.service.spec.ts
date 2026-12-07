@@ -6,6 +6,7 @@ import {
   HttpStatus,
   Logger,
   NotFoundException,
+  UnauthorizedException,
 } from '@nestjs/common';
 import { AccountCompaniesService } from './account-companies.service';
 import {
@@ -162,6 +163,34 @@ describe('AccountCompaniesService', () => {
       expect(prisma.companyJoinAttempt.count).not.toHaveBeenCalled();
       expect(prisma.company.findFirst).not.toHaveBeenCalled();
       expect(transaction.profile.createManyAndReturn).not.toHaveBeenCalled();
+    });
+
+    it('locks the LIVE account first, inside the transaction, before the profile is inserted', async () => {
+      await service.join(account, dto);
+
+      expect(transaction.account.updateMany).toHaveBeenCalledWith({
+        where: { id: 'account-1', deletedAt: null },
+        data: { updatedAt: expect.any(Date) as unknown },
+      });
+      expect(
+        transaction.account.updateMany.mock.invocationCallOrder[0],
+      ).toBeLessThan(
+        transaction.profile.createManyAndReturn.mock.invocationCallOrder[0],
+      );
+    });
+
+    it('the account was deleted meanwhile (the lock matched nothing) → 401: no profile, no proof spent', async () => {
+      transaction.account.updateMany.mockResolvedValue({ count: 0 });
+
+      await expect(
+        service.join(account, {
+          ...dto,
+          contactEmail: 'sam@acme.com',
+          emailVerificationToken: 'email-token',
+        }),
+      ).rejects.toThrow(UnauthorizedException);
+      expect(transaction.profile.createManyAndReturn).not.toHaveBeenCalled();
+      expect(emailVerification.consume).not.toHaveBeenCalled();
     });
 
     it("counts this account's failed attempts in the last hour (a rolling window)", async () => {
@@ -536,12 +565,22 @@ describe('AccountCompaniesService', () => {
       await service.create(account, dto, certificate);
 
       expect(transaction.account.updateMany).toHaveBeenCalledWith({
-        where: { id: 'account-1' },
+        where: { id: 'account-1', deletedAt: null },
         data: { updatedAt: expect.any(Date) },
       });
       expect(
         transaction.account.updateMany.mock.invocationCallOrder[0],
       ).toBeLessThan(transaction.profile.count.mock.invocationCallOrder[0]);
+    });
+
+    it('the account was deleted meanwhile (the lock matched nothing) → 401, nothing created', async () => {
+      transaction.account.updateMany.mockResolvedValue({ count: 0 });
+
+      await expect(service.create(account, dto, certificate)).rejects.toThrow(
+        UnauthorizedException,
+      );
+      expect(transaction.profile.count).not.toHaveBeenCalled();
+      expect(transaction.company.createManyAndReturn).not.toHaveBeenCalled();
     });
 
     it("counts this account's live OWNER profiles that are still waiting for approval", async () => {
