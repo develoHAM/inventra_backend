@@ -425,6 +425,30 @@ describe('NotificationsListener', () => {
     });
   });
 
+  describe('account.reuseDetected', () => {
+    it('notifies the ACCOUNT (its password-login email, and the devices the alarm signed out, one last time)', async () => {
+      await listener.handleAccountReuseDetected({
+        accountId: 'account-1',
+        signedOutDeviceTokens: ['old-phone'],
+      });
+
+      expect(notifications.notifyAccount).toHaveBeenCalledWith({
+        accountId: 'account-1',
+        eventType: NotificationEvent.ACCOUNT_REUSE_DETECTED,
+        message: notificationTemplates.reuseDetected(),
+        deviceTokens: ['old-phone'],
+      });
+      expect(notifications.notifyProfiles).not.toHaveBeenCalled();
+    });
+
+    it('the alert copy, exactly', () => {
+      expect(notificationTemplates.reuseDetected()).toEqual({
+        subject: '[Inventra] 보안을 위해 모든 기기에서 로그아웃되었습니다',
+        body: '계정의 로그인 정보가 다른 곳에서 함께 사용된 것으로 보여, 안전을 위해 모든 기기에서 로그아웃했습니다. 다시 로그인해 주세요. 본인이 한 일이 아니라면 비밀번호를 재설정해 주세요.',
+      });
+    });
+  });
+
   describe('notificationTemplates.passwordReset', () => {
     it('has a subject and tells the user what to do if it was not them', () => {
       const message = notificationTemplates.passwordReset();

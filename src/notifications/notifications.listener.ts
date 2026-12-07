@@ -22,6 +22,7 @@ import type {
   AccountEmailLookedUpEvent,
   AccountPasswordResetEvent,
   AccountPhoneChangedEvent,
+  AccountReuseDetectedEvent,
 } from './notification-events';
 
 /**
@@ -376,6 +377,20 @@ export class NotificationsListener {
         cornerId: placement.companyStoreId,
         placementId: String(event.placementId),
       },
+    });
+  }
+
+  @OnEvent(NotificationEvent.ACCOUNT_REUSE_DETECTED)
+  async handleAccountReuseDetected(
+    event: AccountReuseDetectedEvent,
+  ): Promise<void> {
+    // About the sign-in: its password-login email, and the devices the
+    // alarm signed out (their rows are gone; this is their last push).
+    await this.notifications.notifyAccount({
+      accountId: event.accountId,
+      eventType: NotificationEvent.ACCOUNT_REUSE_DETECTED,
+      message: notificationTemplates.reuseDetected(),
+      deviceTokens: event.signedOutDeviceTokens,
     });
   }
 

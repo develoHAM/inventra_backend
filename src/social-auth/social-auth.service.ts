@@ -112,23 +112,33 @@ export class SocialAuthService {
       account.lastProfileId,
     );
 
-    await this.prisma.accountLoginMethod.update({
-      where: { id: login.id },
-      data: {
-        lastLoginAt: new Date(),
-        // a new refresh token replaces the old one; none this time → keep the old
-        ...(identity.refreshToken !== null
-          ? {
-              refreshToken: encryptToken(
-                identity.refreshToken,
-                this.encryptionKey,
-              ),
-            }
-          : {}),
+    // Under the account lock, the sign-in's stamp is also its re-check: if
+    // the login was unlinked since the provider vouched for it, the write
+    // matches nothing → 401, and no session.
+    const session = await this.auth.startConfirmedSession(
+      account.id,
+      profile,
+      async (transaction) => {
+        const stamped = await transaction.accountLoginMethod.updateMany({
+          where: { id: login.id },
+          data: {
+            lastLoginAt: new Date(),
+            // a new refresh token replaces the old one; none this time → keep the old
+            ...(identity.refreshToken !== null
+              ? {
+                  refreshToken: encryptToken(
+                    identity.refreshToken,
+                    this.encryptionKey,
+                  ),
+                }
+              : {}),
+          },
+        });
+        if (stamped.count === 0) {
+          throw new UnauthorizedException('Invalid social credential');
+        }
       },
-    });
-
-    const session = await this.auth.startSession(account.id, profile);
+    );
     return { status: 'LOGGED_IN', ...session };
   }
 }

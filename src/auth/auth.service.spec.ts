@@ -15,6 +15,7 @@ import {
   RefreshTokenRevokedReason,
 } from '../generated/prisma/enums';
 import { NotificationEvent } from '../notifications/notification-events';
+import type { EventEmitter2 } from '@nestjs/event-emitter';
 
 /** "Some Date": the moment a row was stamped isn't what these tests check. */
 const ANY_DATE: unknown = expect.any(Date);
@@ -38,6 +39,7 @@ describe('AuthService', () => {
   let emailVerification: { consume: jest.Mock };
   let devices: { unregister: jest.Mock };
   let signupTickets: { consume: jest.Mock };
+  let eventEmitter: { emit: jest.Mock };
   let accounts: {
     createAccount: jest.Mock;
     claimPhone: jest.Mock;
@@ -104,7 +106,16 @@ describe('AuthService', () => {
     };
 
     prisma = {
-      accountLoginMethod: { findFirst: jest.fn().mockResolvedValue(null) },
+      accountLoginMethod: {
+        findFirst: jest.fn().mockResolvedValue(null),
+        // a sign-in's re-check: the login still has the hash just verified
+        count: jest.fn().mockResolvedValue(1),
+      },
+      // the devices a sign-out everywhere removes (the reuse alarm)
+      deviceToken: {
+        findMany: jest.fn().mockResolvedValue([{ token: 'old-phone' }]),
+        deleteMany: jest.fn().mockResolvedValue({ count: 1 }),
+      },
       // null default = "not taken" (register tax-ID check) / "not found" (member join-code)
       company: { findUnique: jest.fn().mockResolvedValue(null) },
       role: {
@@ -158,8 +169,10 @@ describe('AuthService', () => {
       findOpenableProfile: jest.fn().mockResolvedValue(openProfile()),
       listCompanies: jest.fn().mockResolvedValue(companies),
     };
+    eventEmitter = { emit: jest.fn().mockReturnValue(true) };
     // constructor order: (prisma, passwordService, tokenService,
-    // phoneVerification, devices, signupTickets, accounts, emailVerification)
+    // phoneVerification, devices, signupTickets, accounts, emailVerification,
+    // eventEmitter)
     service = new AuthService(
       prisma,
       passwordService,
@@ -169,6 +182,7 @@ describe('AuthService', () => {
       signupTickets as any,
       accounts as any,
       emailVerification as unknown as EmailVerificationService,
+      eventEmitter as unknown as EventEmitter2,
     );
   });
 
@@ -422,8 +436,13 @@ describe('AuthService', () => {
   describe('login', () => {
     const loginDto = { email: 'jane@acme.com', password: 'password123' };
 
+    beforeEach(() => {
+      runSessionTransactionsOnPrisma();
+    });
+
     /** The password login, with the account it belongs to. */
     const passwordLogin = (accountChanges: Record<string, unknown> = {}) => ({
+      id: 'login-1',
       passwordHash: 'stored-hash',
       account: {
         id: 'account-1',
@@ -544,6 +563,52 @@ describe('AuthService', () => {
       });
     });
 
+    it('locks the live account, re-checks the hash it verified, then inserts the session: all in ONE transaction (a reset can only come before or after)', async () => {
+      loginMethods().findFirst.mockResolvedValue(passwordLogin());
+      const insertedInside: boolean[] = [];
+      refreshTokens().create.mockImplementation(() => {
+        insertedInside.push(insideTransaction);
+        return Promise.resolve({});
+      });
+
+      await service.login(loginDto);
+
+      expect(accountRows().updateMany).toHaveBeenCalledWith({
+        where: { id: 'account-1', deletedAt: null },
+        data: { updatedAt: ANY_DATE },
+      });
+      expect(loginMethods().count).toHaveBeenCalledWith({
+        where: { id: 'login-1', passwordHash: 'stored-hash' },
+      });
+      const lock = accountRows().updateMany.mock.invocationCallOrder[0];
+      const recheck = loginMethods().count.mock.invocationCallOrder[0];
+      const insert = refreshTokens().create.mock.invocationCallOrder[0];
+      expect(lock).toBeLessThan(recheck);
+      expect(recheck).toBeLessThan(insert);
+      expect(insertedInside).toEqual([true]);
+    });
+
+    it('the password changed between the check and the lock (a reset got there first) → 401 Invalid credentials, no session', async () => {
+      loginMethods().findFirst.mockResolvedValue(passwordLogin());
+      loginMethods().count.mockResolvedValue(0);
+
+      await expect(service.login(loginDto)).rejects.toThrow(
+        new UnauthorizedException('Invalid credentials'),
+      );
+      expect(refreshTokens().create).not.toHaveBeenCalled();
+    });
+
+    it('the account was deleted between the check and the lock → 401 Account cannot sign in, no session', async () => {
+      loginMethods().findFirst.mockResolvedValue(passwordLogin());
+      accountRows().updateMany.mockResolvedValue({ count: 0 });
+
+      await expect(service.login(loginDto)).rejects.toThrow(
+        new UnauthorizedException('Account cannot sign in'),
+      );
+      expect(loginMethods().count).not.toHaveBeenCalled();
+      expect(refreshTokens().create).not.toHaveBeenCalled();
+    });
+
     it('a soft-deleted account → 401, no profile looked up, no session', async () => {
       prisma.accountLoginMethod.findFirst.mockResolvedValue(
         passwordLogin({ deletedAt: new Date('2026-12-01') }),
@@ -570,7 +635,12 @@ describe('AuthService', () => {
     ).refreshToken;
   /** The account-row mocks (the lock), typed the same way. */
   const accountRows = () =>
-    (prisma as { account: { updateMany: jest.Mock } }).account;
+    (prisma as { account: { updateMany: jest.Mock; update: jest.Mock } })
+      .account;
+  /** The device mocks, typed the same way. */
+  const deviceRows = () =>
+    (prisma as { deviceToken: { findMany: jest.Mock; deleteMany: jest.Mock } })
+      .deviceToken;
   /** prisma.$transaction, typed. */
   const transactions = () =>
     (prisma as { $transaction: jest.Mock }).$transaction;
@@ -593,8 +663,11 @@ describe('AuthService', () => {
   };
   /** The login-method mocks outside the transaction, typed the same way. */
   const loginMethods = () =>
-    (prisma as { accountLoginMethod: { findFirst: jest.Mock } })
-      .accountLoginMethod;
+    (
+      prisma as {
+        accountLoginMethod: { findFirst: jest.Mock; count: jest.Mock };
+      }
+    ).accountLoginMethod;
 
   /** A live session of account-1, with profile-1 open; the account last chose profile-2. */
   const storedSession = (changes: Record<string, unknown> = {}) => ({
@@ -811,8 +884,18 @@ describe('AuthService', () => {
         await expect(service.refresh(refreshDto)).rejects.toThrow(
           new UnauthorizedException('Refresh token reuse detected'),
         );
-        // every session of the person, whichever company each had open,
-        // ended on purpose (so none of THEM sets the alarm off again)
+        // a sign-out everywhere, like a reset: under the live account lock…
+        expect(accountRows().updateMany).toHaveBeenCalledWith({
+          where: { id: 'account-1', deletedAt: null },
+          data: { updatedAt: ANY_DATE },
+        });
+        // …older access tokens refused from now on…
+        expect(accountRows().update).toHaveBeenCalledWith({
+          where: { id: 'account-1' },
+          data: { signedOutAt: ANY_DATE },
+        });
+        // …every session, whichever company each had open, ended on purpose
+        // (so none of THEM sets the alarm off again)…
         expect(refreshTokens().updateMany).toHaveBeenCalledWith({
           where: { accountId: 'account-1', revokedAt: null },
           data: {
@@ -820,10 +903,68 @@ describe('AuthService', () => {
             revokedReason: RefreshTokenRevokedReason.SIGNED_OUT,
           },
         });
+        // …and the devices read, then removed
+        expect(deviceRows().findMany).toHaveBeenCalledWith({
+          where: { accountId: 'account-1' },
+          select: { token: true },
+        });
+        expect(deviceRows().deleteMany).toHaveBeenCalledWith({
+          where: { accountId: 'account-1' },
+        });
+        // after the commit, the alert, with one last push to those devices
+        expect(eventEmitter.emit).toHaveBeenCalledWith(
+          NotificationEvent.ACCOUNT_REUSE_DETECTED,
+          { accountId: 'account-1', signedOutDeviceTokens: ['old-phone'] },
+        );
+        expect(transactions().mock.invocationCallOrder[0]).toBeLessThan(
+          eventEmitter.emit.mock.invocationCallOrder[0],
+        );
         // and NO new session issued
         expect(refreshTokens().create).not.toHaveBeenCalled();
       },
     );
+
+    it('the alarm reads its sign-out moment AFTER the account lock (later than any token issued while it waited)', async () => {
+      jest.useFakeTimers({ now: new Date('2026-12-07T09:00:00.000Z') });
+      const afterTheWait = new Date('2026-12-07T09:00:03.000Z');
+      refreshTokens().findUnique.mockResolvedValue(
+        storedSession({
+          revokedAt: new Date('2027-01-01T00:00:00Z'),
+          revokedReason: RefreshTokenRevokedReason.ROTATED,
+        }),
+      );
+      accountRows().updateMany.mockImplementation(() => {
+        jest.setSystemTime(afterTheWait); // the lock made us wait 3 s
+        return Promise.resolve({ count: 1 });
+      });
+
+      await expect(service.refresh(refreshDto)).rejects.toThrow(
+        UnauthorizedException,
+      );
+      expect(accountRows().update).toHaveBeenCalledWith({
+        where: { id: 'account-1' },
+        data: { signedOutAt: afterTheWait },
+      });
+      jest.useRealTimers();
+    });
+
+    it('the alarm on a DELETED account: nothing left to sign out (no writes, no alert), the same 401', async () => {
+      refreshTokens().findUnique.mockResolvedValue(
+        storedSession({
+          revokedAt: new Date('2027-01-01T00:00:00Z'),
+          revokedReason: RefreshTokenRevokedReason.ROTATED,
+        }),
+      );
+      accountRows().updateMany.mockResolvedValue({ count: 0 });
+
+      await expect(service.refresh(refreshDto)).rejects.toThrow(
+        new UnauthorizedException('Refresh token reuse detected'),
+      );
+      expect(accountRows().update).not.toHaveBeenCalled();
+      expect(refreshTokens().updateMany).not.toHaveBeenCalled();
+      expect(deviceRows().deleteMany).not.toHaveBeenCalled();
+      expect(eventEmitter.emit).not.toHaveBeenCalled();
+    });
 
     it.each([
       [

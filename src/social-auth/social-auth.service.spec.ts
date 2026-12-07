@@ -10,12 +10,14 @@ import type { SocialIdentity } from './verifiers/social-identity-verifier';
 describe('SocialAuthService', () => {
   let service: SocialAuthService;
   let prisma: {
-    accountLoginMethod: { findUnique: jest.Mock; update: jest.Mock };
+    accountLoginMethod: { findUnique: jest.Mock };
   };
   let nonces: { issue: jest.Mock; consume: jest.Mock };
   let verifiers: Record<string, { verify: jest.Mock; disconnect: jest.Mock }>;
   let tickets: { create: jest.Mock };
-  let auth: { startSession: jest.Mock };
+  let auth: { startConfirmedSession: jest.Mock };
+  /** The transaction AuthService.startConfirmedSession hands to the check. */
+  let sessionTransaction: { accountLoginMethod: { updateMany: jest.Mock } };
   let accounts: { findProfileToOpen: jest.Mock };
 
   const encryptionKey = Buffer.alloc(32, 7).toString('base64');
@@ -79,7 +81,6 @@ describe('SocialAuthService', () => {
     prisma = {
       accountLoginMethod: {
         findUnique: jest.fn().mockResolvedValue(null),
-        update: jest.fn().mockResolvedValue({}),
       },
     };
     nonces = {
@@ -107,17 +108,30 @@ describe('SocialAuthService', () => {
         },
       }),
     };
+    sessionTransaction = {
+      accountLoginMethod: {
+        updateMany: jest.fn().mockResolvedValue({ count: 1 }),
+      },
+    };
     auth = {
-      // the shared "sign in to this account" step: our tokens + the company list
-      startSession: jest
+      // the shared "sign in to this account" step, under the account lock:
+      // it runs the sign-in's own check, then issues our tokens
+      startConfirmedSession: jest
         .fn()
-        .mockImplementation((_accountId: string, profile: unknown) =>
-          Promise.resolve({
-            accessToken: 'our-access',
-            refreshToken: 'our-refresh',
-            profile: profile,
-            companies: companies,
-          }),
+        .mockImplementation(
+          async (
+            _accountId: string,
+            profile: unknown,
+            confirm: (transaction: unknown) => Promise<void>,
+          ) => {
+            await confirm(sessionTransaction);
+            return {
+              accessToken: 'our-access',
+              refreshToken: 'our-refresh',
+              profile: profile,
+              companies: companies,
+            };
+          },
         ),
     };
     accounts = {
@@ -268,7 +282,7 @@ describe('SocialAuthService', () => {
     it('issues no session', async () => {
       await service.signIn(kakaoBody);
 
-      expect(auth.startSession).not.toHaveBeenCalled();
+      expect(auth.startConfirmedSession).not.toHaveBeenCalled();
     });
   });
 
@@ -290,9 +304,10 @@ describe('SocialAuthService', () => {
         },
         companies: companies,
       });
-      expect(auth.startSession).toHaveBeenCalledWith(
+      expect(auth.startConfirmedSession).toHaveBeenCalledWith(
         'account-1',
         openProfile(),
+        expect.any(Function),
       );
       expect(tickets.create).not.toHaveBeenCalled();
     });
@@ -306,13 +321,27 @@ describe('SocialAuthService', () => {
       );
     });
 
-    it('records lastLoginAt; no new provider refresh token → the stored one is kept', async () => {
-      await service.signIn(kakaoBody);
+    it('records lastLoginAt as its re-check, under the account lock; no new provider refresh token (Kakao) → the stored one is kept, and the sign-in succeeds', async () => {
+      await expect(service.signIn(kakaoBody)).resolves.toMatchObject({
+        status: 'LOGGED_IN',
+      });
 
-      expect(prisma.accountLoginMethod.update).toHaveBeenCalledWith({
+      expect(
+        sessionTransaction.accountLoginMethod.updateMany,
+      ).toHaveBeenCalledWith({
         where: { id: 'login-method-1' },
         data: { lastLoginAt: now },
       });
+    });
+
+    it('the login was unlinked between the provider check and the lock (the write matched nothing) → 401 Invalid social credential', async () => {
+      sessionTransaction.accountLoginMethod.updateMany.mockResolvedValue({
+        count: 0,
+      });
+
+      await expect(service.signIn(kakaoBody)).rejects.toThrow(
+        new UnauthorizedException('Invalid social credential'),
+      );
     });
 
     it('a new provider refresh token (Google) replaces the stored one, encrypted', async () => {
@@ -326,7 +355,8 @@ describe('SocialAuthService', () => {
         credential: { idToken: 'g' },
       });
 
-      const { data } = prisma.accountLoginMethod.update.mock.calls[0][0];
+      const [[{ data }]] = sessionTransaction.accountLoginMethod.updateMany.mock
+        .calls as [[{ data: { lastLoginAt: Date; refreshToken: string } }]];
       expect(data.lastLoginAt).toEqual(now);
       expect(data.refreshToken).not.toContain('1//google-refresh');
       expect(decryptToken(data.refreshToken, encryptionKey)).toBe(
@@ -353,8 +383,10 @@ describe('SocialAuthService', () => {
         new UnauthorizedException('Account cannot sign in'),
       );
       expect(accounts.findProfileToOpen).not.toHaveBeenCalled();
-      expect(auth.startSession).not.toHaveBeenCalled();
-      expect(prisma.accountLoginMethod.update).not.toHaveBeenCalled();
+      expect(auth.startConfirmedSession).not.toHaveBeenCalled();
+      expect(
+        sessionTransaction.accountLoginMethod.updateMany,
+      ).not.toHaveBeenCalled();
     });
 
     it('no profile can be opened (no company yet, or every one left…) → signs in with profile null', async () => {
@@ -364,9 +396,15 @@ describe('SocialAuthService', () => {
         status: 'LOGGED_IN',
         profile: null,
       });
-      expect(auth.startSession).toHaveBeenCalledWith('account-1', null);
+      expect(auth.startConfirmedSession).toHaveBeenCalledWith(
+        'account-1',
+        null,
+        expect.any(Function),
+      );
       // a real sign-in: the login method is still stamped
-      expect(prisma.accountLoginMethod.update).toHaveBeenCalled();
+      expect(
+        sessionTransaction.accountLoginMethod.updateMany,
+      ).toHaveBeenCalled();
     });
   });
 });

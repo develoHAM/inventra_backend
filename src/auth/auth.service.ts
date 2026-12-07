@@ -29,6 +29,11 @@ import type { SessionResponse } from './types/session-response';
 import type { AuthAccount } from './types/auth-account';
 import type { AuthProfile } from './types/auth-profile';
 import { SwitchProfileDto } from './dto/switch-profile.dto';
+import { EventEmitter2 } from '@nestjs/event-emitter';
+import {
+  AccountReuseDetectedEvent,
+  NotificationEvent,
+} from '../notifications/notification-events';
 
 /** A login method about to be created: the account doesn't exist yet. */
 type NewLoginMethod = Omit<
@@ -47,6 +52,7 @@ export class AuthService {
     private readonly signupTickets: SignupTicketService,
     private readonly accounts: AccountsService,
     private readonly emailVerification: EmailVerificationService,
+    private readonly eventEmitter: EventEmitter2,
   ) {}
 
   /**
@@ -92,6 +98,33 @@ export class AuthService {
       accountId,
       profile?.id ?? null,
     );
+    return this.sessionResponse(accountId, profile, tokens);
+  }
+
+  /**
+   * A sign-in's session (password or social), under the account lock. The
+   * slow check (argon2, the provider) ran outside; `confirm` re-checks, inside
+   * the lock, that the credential is still the one verified (a reset or an
+   * unlink committed meanwhile → its 401). A sign-out everywhere therefore
+   * lands wholly before (the re-check fails) or wholly after (it sees, and
+   * revokes, this session).
+   */
+  async startConfirmedSession(
+    accountId: string,
+    profile: OpenProfileSummary | null,
+    confirm: (transaction: Prisma.TransactionClient) => Promise<void>,
+  ): Promise<SessionResponse> {
+    const tokens = await this.prisma.$transaction(async (transaction) => {
+      const locked = await transaction.account.updateMany({
+        where: { id: accountId, deletedAt: null },
+        data: { updatedAt: new Date() },
+      });
+      if (locked.count === 0) {
+        throw new UnauthorizedException('Account cannot sign in'); // deleted meanwhile
+      }
+      await confirm(transaction);
+      return this.issueSessionFor(transaction, accountId, profile?.id ?? null);
+    });
     return this.sessionResponse(accountId, profile, tokens);
   }
 
@@ -300,7 +333,22 @@ export class AuthService {
       account.id,
       account.lastProfileId,
     );
-    return this.startSession(account.id, profile);
+    // Under the account lock, a cheap re-check: is the password still the one
+    // argon2 just verified? A reset committed meanwhile changed the hash.
+    const loginMethodId = loginMethod.id;
+    const verifiedHash = loginMethod.passwordHash;
+    return this.startConfirmedSession(
+      account.id,
+      profile,
+      async (transaction) => {
+        const unchanged = await transaction.accountLoginMethod.count({
+          where: { id: loginMethodId, passwordHash: verifiedHash },
+        });
+        if (unchanged === 0) {
+          throw new UnauthorizedException('Invalid credentials');
+        }
+      },
+    );
   }
 
   /**
@@ -337,13 +385,7 @@ export class AuthService {
         stored.revokedReason === null ||
         stored.revokedReason === RefreshTokenRevokedReason.ROTATED
       ) {
-        await this.prisma.refreshToken.updateMany({
-          where: { accountId: stored.accountId, revokedAt: null },
-          data: {
-            revokedAt: new Date(),
-            revokedReason: RefreshTokenRevokedReason.SIGNED_OUT,
-          },
-        });
+        await this.signOutAfterReuse(stored.accountId);
         throw new UnauthorizedException('Refresh token reuse detected');
       }
       // Logged out, or signed out everywhere on purpose (a password reset,
@@ -355,6 +397,57 @@ export class AuthService {
       throw new UnauthorizedException('Invalid refresh token');
     }
     return stored;
+  }
+
+  /**
+   * The reuse alarm signs the account out everywhere, exactly like a password
+   * reset: under the live account lock, the moment read after it; access
+   * tokens issued before it refused; every session ended; the devices
+   * removed after one last alert. A deleted account has nothing left to sign
+   * out.
+   */
+  private async signOutAfterReuse(accountId: string): Promise<void> {
+    const signedOut = await this.prisma.$transaction(async (transaction) => {
+      const locked = await transaction.account.updateMany({
+        where: { id: accountId, deletedAt: null },
+        data: { updatedAt: new Date() },
+      });
+      if (locked.count === 0) {
+        return null; // deleted: its sessions and devices are already gone
+      }
+      // read only now that we hold the lock: later than any token a
+      // refresh holding it before us issued
+      const now = new Date();
+      await transaction.account.update({
+        where: { id: accountId },
+        data: { signedOutAt: now },
+      });
+      // every session, ended on purpose (so none of them sets this off again)
+      await transaction.refreshToken.updateMany({
+        where: { accountId: accountId, revokedAt: null },
+        data: {
+          revokedAt: now,
+          revokedReason: RefreshTokenRevokedReason.SIGNED_OUT,
+        },
+      });
+      const devices = await transaction.deviceToken.findMany({
+        where: { accountId: accountId },
+        select: { token: true },
+      });
+      await transaction.deviceToken.deleteMany({
+        where: { accountId: accountId },
+      });
+      return devices.map((device) => device.token);
+    });
+    if (signedOut === null) {
+      return;
+    }
+    // after the commit: tell the person why every device was signed out
+    const event: AccountReuseDetectedEvent = {
+      accountId: accountId,
+      signedOutDeviceTokens: signedOut,
+    };
+    this.eventEmitter.emit(NotificationEvent.ACCOUNT_REUSE_DETECTED, event);
   }
 
   /**

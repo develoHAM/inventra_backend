@@ -5,7 +5,12 @@ import { AppModule } from '../src/app.module';
 import { PrismaService } from '../src/prisma/prisma.service';
 import { testPhones, verifiedPhone, verifiedPhoneToken } from './helpers/phone';
 import { createCompany, signUp } from './helpers/accounts';
-import { emailProof } from './helpers/email';
+import { emailProof, waitFor } from './helpers/email';
+import { NotificationEvent } from '../src/notifications/notification-events';
+import {
+  NotificationChannel,
+  NotificationStatus,
+} from '../src/generated/prisma/enums';
 import type { Session } from './helpers/accounts';
 
 describe('Auth & Authorization (e2e)', () => {
@@ -201,9 +206,16 @@ describe('Auth & Authorization (e2e)', () => {
     expect(me.body.profile.status).toBe('ACTIVE');
   });
 
-  it('10. refresh rotates the token; replaying the old one is caught as reuse (401)', async () => {
+  it('10. refresh rotates the token; replaying the old one is caught as reuse (401), and signs the account out everywhere', async () => {
     const { body } = await loginMember().expect(201);
     const oldRefresh = body.refreshToken;
+    const accessBeforeAlarm = (body as { accessToken: string }).accessToken;
+    // a phone that gets the member's pushes
+    await request(typedServer())
+      .post('/devices')
+      .set('Authorization', `Bearer ${accessBeforeAlarm}`)
+      .send({ token: 'auth-member-phone', platform: 'ANDROID' })
+      .expect(204);
 
     const rotated = await request(http)
       .post('/auth/refresh')
@@ -226,7 +238,27 @@ describe('Auth & Authorization (e2e)', () => {
         refreshToken: (rotated.body as { refreshToken: string }).refreshToken,
       })
       .expect(401);
-  });
+
+    // like a reset: older access tokens refused at once…
+    await request(typedServer())
+      .get('/auth/me')
+      .set('Authorization', `Bearer ${accessBeforeAlarm}`)
+      .expect(401);
+    // …and the phone signed out of pushes, after one last alert
+    expect(
+      await prisma.deviceToken.count({ where: { token: 'auth-member-phone' } }),
+    ).toBe(0);
+    await waitFor(() =>
+      prisma.notification.findFirst({
+        where: {
+          eventType: NotificationEvent.ACCOUNT_REUSE_DETECTED,
+          channel: NotificationChannel.PUSH,
+          recipientAddress: 'auth-member-phone',
+          status: NotificationStatus.SENT,
+        },
+      }),
+    );
+  }, 30_000); // the alert is delivered asynchronously (queue → worker)
 
   it('11. logout revokes the refresh token: a plain 401 later, and no other session is touched', async () => {
     const otherDevice = await loginMember().expect(201);

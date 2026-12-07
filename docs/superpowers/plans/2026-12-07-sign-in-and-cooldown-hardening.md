@@ -36,7 +36,12 @@
 
 ---
 
-### Task 1: Sign-ins under the lock; the reuse alarm signs out everywhere (no migration)
+### Task 1: Sign-ins under the lock; the reuse alarm signs out everywhere (no migration) — ✅ done (unit 1652, e2e 393, measured 2026-12-07)
+
+**As built:** as planned.
+- Login captures the login id and the verified hash in `const`s before the callback, so the narrowed types survive the closure.
+- The alarm lives in `signOutAfterReuse` (`findLiveSession` calls it, then throws).
+- `auth.e2e` test 10 got a 30-second timeout, since it waits for the alert's push.
 
 **Files:**
 - Modify:

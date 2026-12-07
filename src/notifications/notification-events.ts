@@ -17,6 +17,7 @@ export const NotificationEvent = {
   ACCOUNT_PASSWORD_RESET: 'account.passwordReset',
   ACCOUNT_EMAIL_LOOKED_UP: 'account.emailLookedUp',
   ACCOUNT_PHONE_CHANGED: 'account.phoneChanged',
+  ACCOUNT_REUSE_DETECTED: 'account.reuseDetected',
 } as const;
 
 export interface CompanyApprovedEvent {
@@ -108,6 +109,16 @@ export interface AccountPasswordResetEvent {
 /** Someone typed this account's number into find-email: alert its password-login inbox. */
 export interface AccountEmailLookedUpEvent {
   accountId: string;
+}
+
+/**
+ * A refresh token that had been rotated away came back (someone kept a
+ * copy): every session ended, every device signed out. Alert the account.
+ */
+export interface AccountReuseDetectedEvent {
+  accountId: string;
+  // the devices the alarm signed out (their rows are gone): one last push
+  signedOutDeviceTokens: string[];
 }
 
 /** The account's number changed (every other device signed out): alert its email and devices. */

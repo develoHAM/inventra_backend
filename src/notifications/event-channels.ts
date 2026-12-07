@@ -32,6 +32,7 @@ export const EVENT_CHANNELS: Record<
   [NotificationEvent.STOCK_BELOW_TARGET]: EMAIL_AND_PUSH,
   [NotificationEvent.ACCOUNT_PASSWORD_RESET]: EMAIL_AND_PUSH,
   [NotificationEvent.ACCOUNT_PHONE_CHANGED]: EMAIL_AND_PUSH,
+  [NotificationEvent.ACCOUNT_REUSE_DETECTED]: EMAIL_AND_PUSH,
   // The one exception: the alert is about the inbox it lands in, and a push
   // each time a stranger types the number would be noise.
   [NotificationEvent.ACCOUNT_EMAIL_LOOKED_UP]: [NotificationChannel.EMAIL],
