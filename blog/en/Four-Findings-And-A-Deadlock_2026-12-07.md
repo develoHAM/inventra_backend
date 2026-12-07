@@ -197,3 +197,12 @@ Along the way it fixed a deadlock before it ever shipped, and turned the lesson 
 The theme: **a review's findings are decisions, not to-dos.** Each of these four had a cheap fix with a hidden cost (silencing the alert, blocking honest users, keeping the odd rule), and asking "what does a person actually get?" picked the right one.
 
 Next is open. The spec's "Built for later" list is waiting: identity verification (PASS/NICE/KCB), recycled numbers, the admin restoring an account by hand, and request throttling.
+
+## Postscript: the second review
+
+A fresh reviewer read this piece too, and found that two of the four goals were only **half** met. Both are now fixed (unit **1643**, e2e **393**):
+
+- **The conditional rotation closed one gap, not two.** "Rotate the old token" and "insert the new session" were still separate statements, so a reset landing *between* them couldn't see the new session. Refresh and switch now run all three steps (**lock the account row → rotate → insert**) in one transaction, so a sign-out lands wholly before or wholly after.
+- **An old access token still worked for 15 minutes after a sign-out everywhere.** That's long enough for a stolen phone's app to re-register its push token and keep the notifications for 60 days. The account now records `signed_out_at`, and the guard refuses any token issued before it. Tokens carry their issue time in **milliseconds**, because the standard `iat` counts whole seconds and couldn't tell the thief's token from the changing device's new one in the same second.
+
+Building that turned up one more timing catch: **read the clock after taking the lock**, not before. A refresh holding the lock signs its new token before it commits, so a "sign-out moment" read while still waiting could be *earlier* than that token. A unit test now moves the clock forward inside the lock to pin it.
