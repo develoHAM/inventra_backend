@@ -137,7 +137,7 @@ export class AccountRecoveryService {
       await transaction.account.update({
         where: { id: loginMethod.accountId },
         data: {
-          signedOutAt: now,
+          lastSignedOutAt: now,
           cooldownUntil: new Date(
             now.getTime() + COOLDOWN_DAYS * 24 * 60 * 60 * 1000,
           ),

@@ -95,7 +95,7 @@ export class LoginMethodsService {
       const [account] = await transaction.account.updateManyAndReturn({
         where: { id: accountId, deletedAt: null },
         data: { updatedAt: new Date() },
-        select: { signedOutAt: true },
+        select: { lastSignedOutAt: true },
       });
       if (!account) {
         throw new UnauthorizedException(); // deleted since the guard let this request in
@@ -104,8 +104,8 @@ export class LoginMethodsService {
       // for the lock: the guard and the proof ran before it, so this request
       // belongs to a session that has just ended. No login is added for it.
       if (
-        account.signedOutAt !== null &&
-        tokenIssuedAtMs < account.signedOutAt.getTime()
+        account.lastSignedOutAt !== null &&
+        tokenIssuedAtMs < account.lastSignedOutAt.getTime()
       ) {
         throw new UnauthorizedException();
       }
@@ -201,14 +201,14 @@ export class LoginMethodsService {
       const [account] = await transaction.account.updateManyAndReturn({
         where: { id: accountId, deletedAt: null },
         data: { updatedAt: new Date() },
-        select: { signedOutAt: true },
+        select: { lastSignedOutAt: true },
       });
       if (!account) {
         throw new UnauthorizedException(); // deleted since the guard let this request in
       }
       if (
-        account.signedOutAt !== null &&
-        tokenIssuedAtMs < account.signedOutAt.getTime()
+        account.lastSignedOutAt !== null &&
+        tokenIssuedAtMs < account.lastSignedOutAt.getTime()
       ) {
         throw new UnauthorizedException();
       }

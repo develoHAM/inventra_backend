@@ -688,7 +688,9 @@ describe('AuthService', () => {
    * everywhere; [] = deleted).
    */
   const alarmTransaction = (
-    lockedRows: { signedOutAt: Date | null }[] = [{ signedOutAt: null }],
+    lockedRows: { lastSignedOutAt: Date | null }[] = [
+      { lastSignedOutAt: null },
+    ],
   ) => {
     const alarm = {
       account: {
@@ -916,12 +918,12 @@ describe('AuthService', () => {
         expect(alarm.account.updateManyAndReturn).toHaveBeenCalledWith({
           where: { id: 'account-1', deletedAt: null },
           data: { updatedAt: ANY_DATE },
-          select: { signedOutAt: true },
+          select: { lastSignedOutAt: true },
         });
         // …older access tokens refused from now on…
         expect(alarm.account.update).toHaveBeenCalledWith({
           where: { id: 'account-1' },
-          data: { signedOutAt: ANY_DATE },
+          data: { lastSignedOutAt: ANY_DATE },
         });
         // …every session, whichever company each had open, ended on purpose
         // (so none of THEM sets the alarm off again)…
@@ -970,7 +972,7 @@ describe('AuthService', () => {
         const alarm = alarmTransaction();
         alarm.account.updateManyAndReturn.mockImplementation(() => {
           jest.setSystemTime(afterTheWait); // the lock made us wait 3 s
-          return Promise.resolve([{ signedOutAt: null }]);
+          return Promise.resolve([{ lastSignedOutAt: null }]);
         });
 
         await expect(service.refresh(refreshDto)).rejects.toThrow(
@@ -978,7 +980,7 @@ describe('AuthService', () => {
         );
         expect(alarm.account.update).toHaveBeenCalledWith({
           where: { id: 'account-1' },
-          data: { signedOutAt: afterTheWait },
+          data: { lastSignedOutAt: afterTheWait },
         });
       } finally {
         jest.useRealTimers(); // even when an expectation fails
@@ -993,7 +995,7 @@ describe('AuthService', () => {
       ['at the very moment of the rotation', '2027-01-01T00:00:00Z'],
     ])(
       'the same copy replayed after a sign-out everywhere %s → the same 401, but nothing signed out again and no second alert',
-      async (_label, signedOutAt) => {
+      async (_label, lastSignedOutAt) => {
         refreshTokens().findUnique.mockResolvedValue(
           storedSession({
             revokedAt: new Date('2027-01-01T00:00:00Z'), // when it was rotated
@@ -1001,7 +1003,7 @@ describe('AuthService', () => {
           }),
         );
         const alarm = alarmTransaction([
-          { signedOutAt: new Date(signedOutAt) },
+          { lastSignedOutAt: new Date(lastSignedOutAt) },
         ]);
 
         await expect(service.refresh(refreshDto)).rejects.toThrow(
@@ -1025,7 +1027,7 @@ describe('AuthService', () => {
         }),
       );
       const alarm = alarmTransaction([
-        { signedOutAt: new Date('2026-12-31T23:00:00Z') },
+        { lastSignedOutAt: new Date('2026-12-31T23:00:00Z') },
       ]);
 
       await expect(service.refresh(refreshDto)).rejects.toThrow(

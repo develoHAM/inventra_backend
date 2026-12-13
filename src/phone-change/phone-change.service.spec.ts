@@ -24,7 +24,7 @@ const ANY_DATE: unknown = expect.any(Date);
 describe('PhoneChangeService', () => {
   let service: PhoneChangeService;
   let timeline: string[];
-  let lockedRows: { phone: string; signedOutAt: Date | null }[];
+  let lockedRows: { phone: string; lastSignedOutAt: Date | null }[];
   let tx: {
     account: { updateManyAndReturn: jest.Mock; update: jest.Mock };
     refreshToken: { updateMany: jest.Mock };
@@ -77,7 +77,7 @@ describe('PhoneChangeService', () => {
 
   beforeEach(() => {
     timeline = [];
-    lockedRows = [{ phone: oldPhone, signedOutAt: null }];
+    lockedRows = [{ phone: oldPhone, lastSignedOutAt: null }];
     tx = {
       account: {
         updateManyAndReturn: jest.fn(() => {
@@ -180,13 +180,13 @@ describe('PhoneChangeService', () => {
     expect(tx.account.updateManyAndReturn).toHaveBeenCalledWith({
       where: { id: 'account-of-kim', deletedAt: null },
       data: { updatedAt: ANY_DATE },
-      select: { phone: true, signedOutAt: true },
+      select: { phone: true, lastSignedOutAt: true },
     });
   });
 
   it("a sign-out everywhere committed while this waited for the lock (a password reset): the caller's access token is older → 401, nothing else runs, the proof not spent", async () => {
     lockedRows = [
-      { phone: oldPhone, signedOutAt: new Date(tokenIssuedAtMs + 1000) },
+      { phone: oldPhone, lastSignedOutAt: new Date(tokenIssuedAtMs + 1000) },
     ];
 
     await expect(
@@ -199,7 +199,9 @@ describe('PhoneChangeService', () => {
   });
 
   it('a token issued at or after the last sign-out everywhere (a session opened since) → the change goes ahead', async () => {
-    lockedRows = [{ phone: oldPhone, signedOutAt: new Date(tokenIssuedAtMs) }];
+    lockedRows = [
+      { phone: oldPhone, lastSignedOutAt: new Date(tokenIssuedAtMs) },
+    ];
 
     await expect(
       service.changePhone(kim, dto, tokenIssuedAtMs),
@@ -217,7 +219,7 @@ describe('PhoneChangeService', () => {
   });
 
   it('the number it already has → 400, before the proof of it is spent', async () => {
-    lockedRows = [{ phone: newPhone, signedOutAt: null }];
+    lockedRows = [{ phone: newPhone, lastSignedOutAt: null }];
 
     await expect(
       service.changePhone(kim, dto, tokenIssuedAtMs),
@@ -291,7 +293,9 @@ describe('PhoneChangeService', () => {
 
     expect(tx.account.update).toHaveBeenCalledWith(
       expect.objectContaining({
-        data: expect.objectContaining({ signedOutAt: afterTheWait }) as unknown,
+        data: expect.objectContaining({
+          lastSignedOutAt: afterTheWait,
+        }) as unknown,
       }),
     );
   });
@@ -316,7 +320,7 @@ describe('PhoneChangeService', () => {
       data: {
         phone: newPhone,
         cooldownUntil: new Date('2026-12-13T09:00:00.000Z'), // now + 7 days
-        signedOutAt: new Date('2026-12-06T09:00:00.000Z'), // access tokens issued before now stop working
+        lastSignedOutAt: new Date('2026-12-06T09:00:00.000Z'), // access tokens issued before now stop working
       },
     });
     expect(tx.refreshToken.updateMany).toHaveBeenCalledWith({

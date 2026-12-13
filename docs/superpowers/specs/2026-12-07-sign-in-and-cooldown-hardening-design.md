@@ -121,3 +121,5 @@ A fresh reviewer said "with fixes". The user decided:
 - **Minors fixed:** `@AccessTokenIssuedAt()` fails closed; the alarm's tests use their own transaction mock; fake timers always restored; create's certificate delete asserted; this app-contract line; CLAUDE.md names the lock rule's exceptions; STATUS.md notes the rename migration's rolling-deploy caveat.
 
 Measured after the fixes (2026-12-14): 1688 unit (106 suites), 394 e2e (19 suites, 39 migrations; the alarm's second replay is part of e2e test 10, so the count didn't change).
+
+**Renamed afterwards (2026-12-13, the user's choice):** `accounts.signed_out_at` → `accounts.last_signed_out_at` (`lastSignedOutAt`), migration `20261213153847_account_last_signed_out_at` (a `RENAME COLUMN`). The design text above keeps the old name. Measured after it (2026-12-14): 1688 unit, 394 e2e (40 migrations).

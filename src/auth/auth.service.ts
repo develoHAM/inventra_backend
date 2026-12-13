@@ -420,7 +420,7 @@ export class AuthService {
       const [account] = await transaction.account.updateManyAndReturn({
         where: { id: accountId, deletedAt: null },
         data: { updatedAt: new Date() },
-        select: { signedOutAt: true },
+        select: { lastSignedOutAt: true },
       });
       if (!account) {
         return null; // deleted: its sessions and devices are already gone
@@ -429,7 +429,10 @@ export class AuthService {
       // earlier replay of the same copy; a reset; a number change): every
       // session that came from it has ended, and any opened since isn't
       // its. Nothing to do; the caller still answers the same 401.
-      if (account.signedOutAt !== null && account.signedOutAt >= rotatedAt) {
+      if (
+        account.lastSignedOutAt !== null &&
+        account.lastSignedOutAt >= rotatedAt
+      ) {
         return null;
       }
       // read only now that we hold the lock: later than any token a
@@ -437,7 +440,7 @@ export class AuthService {
       const now = new Date();
       await transaction.account.update({
         where: { id: accountId },
-        data: { signedOutAt: now },
+        data: { lastSignedOutAt: now },
       });
       // every session, ended on purpose (so none of them sets this off again)
       await transaction.refreshToken.updateMany({

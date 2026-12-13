@@ -78,9 +78,10 @@ model Account {
   // Until then the account can't be deleted, leave a company as its last
   // ACTIVE owner, or unlink a login (an inbox alone mustn't do any of them).
   cooldownUntil DateTime? @map("cooldown_until") @db.Timestamptz(6)
-  // the last sign-out everywhere (a password reset, a number change): the
-  // guard refuses any access token issued before it
-  signedOutAt   DateTime? @map("signed_out_at") @db.Timestamptz(6)
+  // the last sign-out everywhere (a password reset, a number change, the
+  // reuse alarm): the guard refuses any access token issued before it.
+  // Only ever moved forward, never cleared: signing in again leaves it.
+  lastSignedOutAt DateTime? @map("last_signed_out_at") @db.Timestamptz(6)
 
   lastProfile   Profile?             @relation("AccountLastProfile", fields: [lastProfileId], references: [id])
   profiles      Profile[]            @relation("AccountProfiles")

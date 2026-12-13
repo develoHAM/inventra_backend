@@ -75,7 +75,7 @@ describe('LoginMethodsService', () => {
         // everywhere (the links); neither by default
         updateManyAndReturn: jest
           .fn()
-          .mockResolvedValue([{ cooldownUntil: null, signedOutAt: null }]),
+          .mockResolvedValue([{ cooldownUntil: null, lastSignedOutAt: null }]),
       },
       accountLoginMethod: {
         findFirst: jest.fn().mockResolvedValue(null),
@@ -185,7 +185,7 @@ describe('LoginMethodsService', () => {
       expect(tx.account.updateManyAndReturn).toHaveBeenCalledWith({
         where: { id: 'account-1', deletedAt: null },
         data: { updatedAt: ANY_DATE },
-        select: { signedOutAt: true },
+        select: { lastSignedOutAt: true },
       });
       expect(
         tx.account.updateManyAndReturn.mock.invocationCallOrder[0],
@@ -205,7 +205,7 @@ describe('LoginMethodsService', () => {
 
     it("a sign-out everywhere committed while this waited for the lock (a password reset): the caller's access token is older → 401, nothing inserted", async () => {
       tx.account.updateManyAndReturn.mockResolvedValue([
-        { signedOutAt: new Date(tokenIssuedAtMs + 1000) },
+        { lastSignedOutAt: new Date(tokenIssuedAtMs + 1000) },
       ]);
 
       await expect(
@@ -216,7 +216,7 @@ describe('LoginMethodsService', () => {
 
     it('a token issued at or after the last sign-out everywhere (a session opened since) → linked as usual', async () => {
       tx.account.updateManyAndReturn.mockResolvedValue([
-        { signedOutAt: new Date(tokenIssuedAtMs) },
+        { lastSignedOutAt: new Date(tokenIssuedAtMs) },
       ]);
 
       await expect(
@@ -388,7 +388,7 @@ describe('LoginMethodsService', () => {
       expect(tx.account.updateManyAndReturn).toHaveBeenCalledWith({
         where: { id: 'account-1', deletedAt: null },
         data: { updatedAt: ANY_DATE },
-        select: { signedOutAt: true },
+        select: { lastSignedOutAt: true },
       });
       expect(
         tx.account.updateManyAndReturn.mock.invocationCallOrder[0],
@@ -397,7 +397,7 @@ describe('LoginMethodsService', () => {
 
     it("a sign-out everywhere committed while this waited for the lock: the caller's access token is older → 401, the email code not spent, nothing inserted", async () => {
       tx.account.updateManyAndReturn.mockResolvedValue([
-        { signedOutAt: new Date(tokenIssuedAtMs + 1000) },
+        { lastSignedOutAt: new Date(tokenIssuedAtMs + 1000) },
       ]);
 
       await expect(

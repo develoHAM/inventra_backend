@@ -19,7 +19,7 @@ export const AccessTokenIssuedAt = createParamDecorator(
       .getRequest<{ accessTokenIssuedAtMs?: unknown }>();
     const issuedAtMs = request.accessTokenIssuedAtMs;
     // Fails closed: without it (the guard never ran, as on a @Public()
-    // route), `issuedAtMs < signedOutAt` would be false and the re-check
+    // route), `issuedAtMs < lastSignedOutAt` would be false and the re-check
     // would let anything through.
     if (typeof issuedAtMs !== 'number' || !Number.isFinite(issuedAtMs)) {
       throw new UnauthorizedException();

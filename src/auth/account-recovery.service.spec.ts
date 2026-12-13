@@ -289,7 +289,7 @@ describe('AccountRecoveryService', () => {
       expect(tx.account.update).toHaveBeenCalledWith({
         where: { id: 'account-1' },
         data: {
-          signedOutAt: now,
+          lastSignedOutAt: now,
           cooldownUntil: new Date('2026-12-11T10:00:00.000Z'), // now + 7 days
         },
       });
@@ -307,7 +307,7 @@ describe('AccountRecoveryService', () => {
       expect(tx.account.update).toHaveBeenCalledWith(
         expect.objectContaining({
           data: expect.objectContaining({
-            signedOutAt: afterTheWait,
+            lastSignedOutAt: afterTheWait,
           }) as unknown,
         }),
       );

@@ -56,7 +56,7 @@ export class PhoneChangeService {
       const [locked] = await transaction.account.updateManyAndReturn({
         where: { id: account.accountId, deletedAt: null },
         data: { updatedAt: new Date() },
-        select: { phone: true, signedOutAt: true },
+        select: { phone: true, lastSignedOutAt: true },
       });
       if (!locked) {
         throw new UnauthorizedException(); // deleted since the guard let this request in
@@ -65,8 +65,8 @@ export class PhoneChangeService {
       // for the lock: the guard and the proof both ran before it, so this
       // request belongs to a session that has just ended.
       if (
-        locked.signedOutAt !== null &&
-        tokenIssuedAtMs < locked.signedOutAt.getTime()
+        locked.lastSignedOutAt !== null &&
+        tokenIssuedAtMs < locked.lastSignedOutAt.getTime()
       ) {
         throw new UnauthorizedException();
       }
@@ -109,7 +109,7 @@ export class PhoneChangeService {
         data: {
           phone: dto.phone,
           // every access token issued before now is refused by the guard
-          signedOutAt: now,
+          lastSignedOutAt: now,
           cooldownUntil: new Date(
             now.getTime() + COOLDOWN_DAYS * 24 * 60 * 60 * 1000,
           ),

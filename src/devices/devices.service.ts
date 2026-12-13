@@ -53,12 +53,12 @@ export class DevicesService {
       const [account] = await transaction.account.updateManyAndReturn({
         where: { id: accountId, deletedAt: null },
         data: { updatedAt: new Date() },
-        select: { signedOutAt: true },
+        select: { lastSignedOutAt: true },
       });
       if (
         !account ||
-        (account.signedOutAt !== null &&
-          tokenIssuedAtMs < account.signedOutAt.getTime())
+        (account.lastSignedOutAt !== null &&
+          tokenIssuedAtMs < account.lastSignedOutAt.getTime())
       ) {
         throw new UnauthorizedException();
       }

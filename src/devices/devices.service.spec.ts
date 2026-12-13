@@ -32,7 +32,7 @@ describe('DevicesService', () => {
       account: {
         updateManyAndReturn: jest
           .fn()
-          .mockResolvedValue([{ signedOutAt: null }]),
+          .mockResolvedValue([{ lastSignedOutAt: null }]),
       },
       deviceToken: { upsert: jest.fn().mockResolvedValue({}) },
     };
@@ -72,7 +72,7 @@ describe('DevicesService', () => {
       expect(tx.account.updateManyAndReturn).toHaveBeenCalledWith({
         where: { id: 'account-1', deletedAt: null },
         data: { updatedAt: now },
-        select: { signedOutAt: true },
+        select: { lastSignedOutAt: true },
       });
       expect(
         tx.account.updateManyAndReturn.mock.invocationCallOrder[0],
@@ -85,7 +85,7 @@ describe('DevicesService', () => {
 
     it("a token issued BEFORE the account was signed out everywhere → 401, nothing stored (a signed-out phone can't sign back up)", async () => {
       tx.account.updateManyAndReturn.mockResolvedValue([
-        { signedOutAt: new Date(issuedAtMs + 1) },
+        { lastSignedOutAt: new Date(issuedAtMs + 1) },
       ]);
 
       await expect(register(issuedAtMs)).rejects.toThrow(UnauthorizedException);
@@ -94,7 +94,7 @@ describe('DevicesService', () => {
 
     it("a token issued AFTER the sign-out (the changing device's new one) → stored", async () => {
       tx.account.updateManyAndReturn.mockResolvedValue([
-        { signedOutAt: new Date(issuedAtMs - 1) },
+        { lastSignedOutAt: new Date(issuedAtMs - 1) },
       ]);
 
       await expect(register(issuedAtMs)).resolves.toBeUndefined();

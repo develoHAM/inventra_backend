@@ -135,3 +135,7 @@ A fresh reviewer (range `69d1cad..30e7e7e`) said "with fixes". The user's decisi
 - **Minors:** `@AccessTokenIssuedAt()` fails closed (not a finite number → 401); the alarm's unit tests run on their own transaction mock; the fake-timer test restores real timers in `finally`; create's 401 test asserts the certificate delete; the app-contract line on a second concurrent refresh; CLAUDE.md names the lock rule's exceptions; STATUS.md's rolling-deploy note.
 - **E2e:** test 10 signs in again after the alarm, replays the same copy (401 `Refresh token reuse detected`), and the new session keeps working (`GET /auth/me` 200, its refresh 201).
 - RED 25 failed (6 suites) → GREEN 1688/1688 (106 suites); build, tsc and lint clean.
+
+### The rename (one migration) — ✅ done (unit 1688, e2e 394 on 40 migrations, measured 2026-12-14)
+
+The user's choice (2026-12-13), its own commit after the fix pass: `signedOutAt` → `lastSignedOutAt` (column `last_signed_out_at`) in the schema, the 7 files that read or write it and their 6 specs; CLAUDE.md and STATUS.md say the new name; this plan's and the spec's earlier text keep the old one. Migration `20261213153847_account_last_signed_out_at`: Prisma's drop-and-add replaced by `ALTER TABLE "accounts" RENAME COLUMN "signed_out_at" TO "last_signed_out_at";` before it was applied. RED 68 failed (6 suites, the specs renamed first) → GREEN 1688/1688.

@@ -74,12 +74,12 @@ export class JwtAuthGuard implements CanActivate {
       // not signed out everywhere since this token was issued…
       const account = await this.prisma.account.findUnique({
         where: { id: session.accountId },
-        select: { deletedAt: true, signedOutAt: true },
+        select: { deletedAt: true, lastSignedOutAt: true },
       });
       if (
         !account ||
         account.deletedAt ||
-        this.issuedBeforeSignOut(verified.issuedAtMs, account.signedOutAt)
+        this.issuedBeforeSignOut(verified.issuedAtMs, account.lastSignedOutAt)
       ) {
         throw new UnauthorizedException();
       }
@@ -115,7 +115,7 @@ export class JwtAuthGuard implements CanActivate {
         account: {
           select: {
             deletedAt: true,
-            signedOutAt: true,
+            lastSignedOutAt: true,
           },
         },
         // Where they work, read fresh like the role: adding or removing a
@@ -140,7 +140,7 @@ export class JwtAuthGuard implements CanActivate {
       // this token was issued: it's one of the sessions that just ended
       this.issuedBeforeSignOut(
         verified.issuedAtMs,
-        profile.account.signedOutAt,
+        profile.account.lastSignedOutAt,
       ) ||
       profile.deletedAt ||
       // Only these statuses keep a session (login checks the same two):
@@ -179,9 +179,9 @@ export class JwtAuthGuard implements CanActivate {
    */
   private issuedBeforeSignOut(
     issuedAtMs: number,
-    signedOutAt: Date | null,
+    lastSignedOutAt: Date | null,
   ): boolean {
-    return signedOutAt !== null && issuedAtMs < signedOutAt.getTime();
+    return lastSignedOutAt !== null && issuedAtMs < lastSignedOutAt.getTime();
   }
 
   /** Is this route (its handler, else its controller class) marked with `key`? */
