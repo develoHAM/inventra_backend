@@ -573,7 +573,7 @@ describe('AccountCompaniesService', () => {
       ).toBeLessThan(transaction.profile.count.mock.invocationCallOrder[0]);
     });
 
-    it('the account was deleted meanwhile (the lock matched nothing) → 401, nothing created', async () => {
+    it('the account was deleted meanwhile (the lock matched nothing) → 401, nothing created, the uploaded certificate deleted', async () => {
       transaction.account.updateMany.mockResolvedValue({ count: 0 });
 
       await expect(service.create(account, dto, certificate)).rejects.toThrow(
@@ -581,6 +581,8 @@ describe('AccountCompaniesService', () => {
       );
       expect(transaction.profile.count).not.toHaveBeenCalled();
       expect(transaction.company.createManyAndReturn).not.toHaveBeenCalled();
+      // uploaded before the transaction: a rollback can't undo it, so it's removed by hand
+      expect(storage.deleteObject).toHaveBeenCalledWith(storedKey().key);
     });
 
     it("counts this account's live OWNER profiles that are still waiting for approval", async () => {

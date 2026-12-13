@@ -42,6 +42,8 @@ describe('LoginMethodsService', () => {
   let ownerProof: { prove: jest.Mock };
 
   const encryptionKey = Buffer.alloc(32, 7).toString('base64');
+  // when the caller's access token was issued (the guard hands it over)
+  const tokenIssuedAtMs = new Date('2026-12-08T09:00:00.000Z').getTime();
   // "prove it's you": the account's own password (checked by OwnerProofService)
   const proof = { type: 'password' as const, password: 'current-password' };
   const wrongProof = new BadRequestException('Password is incorrect');
@@ -69,10 +71,11 @@ describe('LoginMethodsService', () => {
     tx = {
       account: {
         updateMany: jest.fn().mockResolvedValue({ count: 1 }),
-        // unlink's lock: the live account and its cooldown (none by default)
+        // the lock's row: the cooldown (unlink) and the last sign-out
+        // everywhere (the links); neither by default
         updateManyAndReturn: jest
           .fn()
-          .mockResolvedValue([{ cooldownUntil: null }]),
+          .mockResolvedValue([{ cooldownUntil: null, signedOutAt: null }]),
       },
       accountLoginMethod: {
         findFirst: jest.fn().mockResolvedValue(null),
@@ -144,13 +147,13 @@ describe('LoginMethodsService', () => {
     });
 
     it('proves the identity exactly like social sign-in (nonce + verifier)', async () => {
-      await service.linkProvider('account-1', linkBody);
+      await service.linkProvider('account-1', linkBody, tokenIssuedAtMs);
 
       expect(socialAuth.identify).toHaveBeenCalledWith(linkBody);
     });
 
     it("first proves it's the owner, before the new provider is asked", async () => {
-      await service.linkProvider('account-1', linkBody);
+      await service.linkProvider('account-1', linkBody, tokenIssuedAtMs);
 
       expect(ownerProof.prove).toHaveBeenCalledWith('account-1', proof);
       expect(ownerProof.prove.mock.invocationCallOrder[0]).toBeLessThan(
@@ -161,45 +164,69 @@ describe('LoginMethodsService', () => {
     it('a failed proof → its 400: the new provider never asked, no transaction', async () => {
       ownerProof.prove.mockRejectedValue(wrongProof);
 
-      await expect(service.linkProvider('account-1', linkBody)).rejects.toThrow(
-        wrongProof,
-      );
+      await expect(
+        service.linkProvider('account-1', linkBody, tokenIssuedAtMs),
+      ).rejects.toThrow(wrongProof);
       expect(socialAuth.identify).not.toHaveBeenCalled();
       expect(prisma.$transaction).not.toHaveBeenCalled();
     });
 
     it("proves it BEFORE the transaction: a provider's network call never holds the account lock", async () => {
-      await service.linkProvider('account-1', linkBody);
+      await service.linkProvider('account-1', linkBody, tokenIssuedAtMs);
 
       expect(socialAuth.identify.mock.invocationCallOrder[0]).toBeLessThan(
         prisma.$transaction.mock.invocationCallOrder[0],
       );
     });
 
-    it('then locks the live account FIRST: a deletion running now finishes before the insert', async () => {
-      await service.linkProvider('account-1', linkBody);
+    it('then locks the live account FIRST, reading its last sign-out everywhere: a deletion running now finishes before the insert', async () => {
+      await service.linkProvider('account-1', linkBody, tokenIssuedAtMs);
 
-      expect(tx.account.updateMany).toHaveBeenCalledWith({
+      expect(tx.account.updateManyAndReturn).toHaveBeenCalledWith({
         where: { id: 'account-1', deletedAt: null },
         data: { updatedAt: ANY_DATE },
+        select: { signedOutAt: true },
       });
-      expect(tx.account.updateMany.mock.invocationCallOrder[0]).toBeLessThan(
+      expect(
+        tx.account.updateManyAndReturn.mock.invocationCallOrder[0],
+      ).toBeLessThan(
         tx.accountLoginMethod.createManyAndReturn.mock.invocationCallOrder[0],
       );
     });
 
     it('the account was deleted meanwhile (the lock matched nothing) → 401, nothing inserted', async () => {
-      tx.account.updateMany.mockResolvedValue({ count: 0 });
+      tx.account.updateManyAndReturn.mockResolvedValue([]);
 
       await expect(
-        service.linkProvider('account-1', linkBody),
+        service.linkProvider('account-1', linkBody, tokenIssuedAtMs),
       ).rejects.toBeInstanceOf(UnauthorizedException);
       expect(tx.accountLoginMethod.createManyAndReturn).not.toHaveBeenCalled();
     });
 
+    it("a sign-out everywhere committed while this waited for the lock (a password reset): the caller's access token is older → 401, nothing inserted", async () => {
+      tx.account.updateManyAndReturn.mockResolvedValue([
+        { signedOutAt: new Date(tokenIssuedAtMs + 1000) },
+      ]);
+
+      await expect(
+        service.linkProvider('account-1', linkBody, tokenIssuedAtMs),
+      ).rejects.toBeInstanceOf(UnauthorizedException);
+      expect(tx.accountLoginMethod.createManyAndReturn).not.toHaveBeenCalled();
+    });
+
+    it('a token issued at or after the last sign-out everywhere (a session opened since) → linked as usual', async () => {
+      tx.account.updateManyAndReturn.mockResolvedValue([
+        { signedOutAt: new Date(tokenIssuedAtMs) },
+      ]);
+
+      await expect(
+        service.linkProvider('account-1', linkBody, tokenIssuedAtMs),
+      ).resolves.toMatchObject({ id: 'lm-new' });
+    });
+
     it('inserts it for the account with ON CONFLICT DO NOTHING; the refresh token encrypted', async () => {
       await expect(
-        service.linkProvider('account-1', linkBody),
+        service.linkProvider('account-1', linkBody, tokenIssuedAtMs),
       ).resolves.toEqual({
         id: 'lm-new',
         method: 'google',
@@ -230,10 +257,14 @@ describe('LoginMethodsService', () => {
         refreshToken: null,
       });
 
-      await service.linkProvider('account-1', {
-        ...linkBody,
-        provider: 'kakao',
-      });
+      await service.linkProvider(
+        'account-1',
+        {
+          ...linkBody,
+          provider: 'kakao',
+        },
+        tokenIssuedAtMs,
+      );
 
       expect(
         tx.accountLoginMethod.createManyAndReturn.mock.calls[0][0].data[0]
@@ -247,7 +278,7 @@ describe('LoginMethodsService', () => {
       );
 
       await expect(
-        service.linkProvider('account-1', linkBody),
+        service.linkProvider('account-1', linkBody, tokenIssuedAtMs),
       ).rejects.toBeInstanceOf(UnauthorizedException);
       expect(prisma.$transaction).not.toHaveBeenCalled();
     });
@@ -277,7 +308,7 @@ describe('LoginMethodsService', () => {
         tx.accountLoginMethod.findUnique.mockResolvedValue(holder);
 
         await expect(
-          service.linkProvider('account-1', linkBody),
+          service.linkProvider('account-1', linkBody, tokenIssuedAtMs),
         ).rejects.toThrow(new ConflictException(message));
         expect(tx.accountLoginMethod.findUnique).toHaveBeenCalledWith({
           where: {
@@ -294,7 +325,7 @@ describe('LoginMethodsService', () => {
 
   describe('linkPassword', () => {
     it("first proves it's the owner, before any read", async () => {
-      await service.linkPassword('account-1', linkPasswordDto);
+      await service.linkPassword('account-1', linkPasswordDto, tokenIssuedAtMs);
 
       expect(ownerProof.prove).toHaveBeenCalledWith('account-1', proof);
       const proved = ownerProof.prove.mock.invocationCallOrder[0];
@@ -310,7 +341,7 @@ describe('LoginMethodsService', () => {
       ownerProof.prove.mockRejectedValue(wrongProof);
 
       await expect(
-        service.linkPassword('account-1', linkPasswordDto),
+        service.linkPassword('account-1', linkPasswordDto, tokenIssuedAtMs),
       ).rejects.toThrow(wrongProof);
       expect(prisma.accountLoginMethod.findUnique).not.toHaveBeenCalled();
       expect(prisma.accountLoginMethod.findFirst).not.toHaveBeenCalled();
@@ -320,7 +351,7 @@ describe('LoginMethodsService', () => {
 
     it('hashes BEFORE the transaction, then spends the email proof and inserts, together', async () => {
       await expect(
-        service.linkPassword('account-1', linkPasswordDto),
+        service.linkPassword('account-1', linkPasswordDto, tokenIssuedAtMs),
       ).resolves.toEqual({
         id: 'lm-new',
         method: 'local',
@@ -351,23 +382,36 @@ describe('LoginMethodsService', () => {
       });
     });
 
-    it('inside the transaction, locks the live account FIRST, before the proof is spent', async () => {
-      await service.linkPassword('account-1', linkPasswordDto);
+    it('inside the transaction, locks the live account FIRST, reading its last sign-out everywhere, before the proof is spent', async () => {
+      await service.linkPassword('account-1', linkPasswordDto, tokenIssuedAtMs);
 
-      expect(tx.account.updateMany).toHaveBeenCalledWith({
+      expect(tx.account.updateManyAndReturn).toHaveBeenCalledWith({
         where: { id: 'account-1', deletedAt: null },
         data: { updatedAt: ANY_DATE },
+        select: { signedOutAt: true },
       });
-      expect(tx.account.updateMany.mock.invocationCallOrder[0]).toBeLessThan(
-        emailVerification.consume.mock.invocationCallOrder[0],
-      );
+      expect(
+        tx.account.updateManyAndReturn.mock.invocationCallOrder[0],
+      ).toBeLessThan(emailVerification.consume.mock.invocationCallOrder[0]);
+    });
+
+    it("a sign-out everywhere committed while this waited for the lock: the caller's access token is older → 401, the email code not spent, nothing inserted", async () => {
+      tx.account.updateManyAndReturn.mockResolvedValue([
+        { signedOutAt: new Date(tokenIssuedAtMs + 1000) },
+      ]);
+
+      await expect(
+        service.linkPassword('account-1', linkPasswordDto, tokenIssuedAtMs),
+      ).rejects.toBeInstanceOf(UnauthorizedException);
+      expect(emailVerification.consume).not.toHaveBeenCalled();
+      expect(tx.accountLoginMethod.createManyAndReturn).not.toHaveBeenCalled();
     });
 
     it('the account was deleted meanwhile → 401: the proof not spent, nothing inserted', async () => {
-      tx.account.updateMany.mockResolvedValue({ count: 0 });
+      tx.account.updateManyAndReturn.mockResolvedValue([]);
 
       await expect(
-        service.linkPassword('account-1', linkPasswordDto),
+        service.linkPassword('account-1', linkPasswordDto, tokenIssuedAtMs),
       ).rejects.toBeInstanceOf(UnauthorizedException);
       expect(emailVerification.consume).not.toHaveBeenCalled();
       expect(tx.accountLoginMethod.createManyAndReturn).not.toHaveBeenCalled();
@@ -379,7 +423,7 @@ describe('LoginMethodsService', () => {
       });
 
       await expect(
-        service.linkPassword('account-1', linkPasswordDto),
+        service.linkPassword('account-1', linkPasswordDto, tokenIssuedAtMs),
       ).rejects.toThrow(
         new ConflictException('You already have a password login'),
       );
@@ -391,7 +435,7 @@ describe('LoginMethodsService', () => {
       prisma.accountLoginMethod.findFirst.mockResolvedValue({ id: 'lm-other' });
 
       await expect(
-        service.linkPassword('account-1', linkPasswordDto),
+        service.linkPassword('account-1', linkPasswordDto, tokenIssuedAtMs),
       ).rejects.toThrow(new ConflictException('Email already registered'));
       expect(prisma.accountLoginMethod.findFirst).toHaveBeenCalledWith({
         where: { method: 'local', email: 'owner@example.com' },
@@ -406,7 +450,7 @@ describe('LoginMethodsService', () => {
       );
 
       await expect(
-        service.linkPassword('account-1', linkPasswordDto),
+        service.linkPassword('account-1', linkPasswordDto, tokenIssuedAtMs),
       ).rejects.toBeInstanceOf(BadRequestException);
       expect(tx.accountLoginMethod.createManyAndReturn).not.toHaveBeenCalled();
     });
@@ -421,7 +465,7 @@ describe('LoginMethodsService', () => {
         tx.accountLoginMethod.findUnique.mockResolvedValue({ id: 'lm-local' });
 
         await expect(
-          service.linkPassword('account-1', linkPasswordDto),
+          service.linkPassword('account-1', linkPasswordDto, tokenIssuedAtMs),
         ).rejects.toThrow(
           new ConflictException('You already have a password login'),
         );
@@ -435,13 +479,13 @@ describe('LoginMethodsService', () => {
 
       it('another account took this email meanwhile (UQ_login_methods_local_email) → 409', async () => {
         await expect(
-          service.linkPassword('account-1', linkPasswordDto),
+          service.linkPassword('account-1', linkPasswordDto, tokenIssuedAtMs),
         ).rejects.toThrow(new ConflictException('Email already registered'));
       });
 
       it('either way the transaction rolls back, so the email proof is not spent', async () => {
         await expect(
-          service.linkPassword('account-1', linkPasswordDto),
+          service.linkPassword('account-1', linkPasswordDto, tokenIssuedAtMs),
         ).rejects.toThrow(ConflictException);
         await expect(prisma.$transaction.mock.results[0].value).rejects.toThrow(
           ConflictException,

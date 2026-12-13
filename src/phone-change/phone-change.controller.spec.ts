@@ -65,15 +65,21 @@ describe('PhoneChangeController', () => {
     expect(parameterTypes[1]).toBe(ChangePhoneDto);
   });
 
-  it('passes the account from the token and the body; answers with the new session', async () => {
+  it("passes the account from the token, the body and the access token's issue time; answers with the new session", async () => {
     const dto = {
       phone: '01033334444',
       phoneVerificationToken: 'change-phone-token',
       proof: { type: 'password' as const, password: 'kims-password' },
     };
 
-    await expect(controller.changePhone(kim, dto)).resolves.toEqual(session);
+    await expect(
+      controller.changePhone(kim, dto, 1_765_000_000_123),
+    ).resolves.toEqual(session);
 
-    expect(phoneChange.changePhone).toHaveBeenCalledWith(kim, dto);
+    expect(phoneChange.changePhone).toHaveBeenCalledWith(
+      kim,
+      dto,
+      1_765_000_000_123,
+    );
   });
 });

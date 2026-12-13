@@ -1,4 +1,4 @@
-import { ExecutionContext } from '@nestjs/common';
+import { ExecutionContext, UnauthorizedException } from '@nestjs/common';
 import { ROUTE_ARGS_METADATA } from '@nestjs/common/constants';
 import { ACCOUNT_ROUTE_KEY, AccountRoute } from './account-route.decorator';
 import { CurrentAccount } from './current-account.decorator';
@@ -92,4 +92,19 @@ describe('@AccessTokenIssuedAt()', () => {
       1_765_000_000_123,
     );
   });
+
+  it.each([
+    ['missing (the guard never ran: a @Public() route)', undefined],
+    ['not a number', '1765000000123'],
+    ['not a finite number', Number.NaN],
+  ])(
+    'fails closed when the issue time is %s: 401, never a request that skips the re-check',
+    (_label, issuedAtMs) => {
+      const request = { accessTokenIssuedAtMs: issuedAtMs };
+
+      expect(() => factoryOf()(undefined, contextWith(request))).toThrow(
+        UnauthorizedException,
+      );
+    },
+  );
 });

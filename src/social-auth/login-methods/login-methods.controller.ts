@@ -10,6 +10,7 @@ import {
   Post,
 } from '@nestjs/common';
 import { CurrentAccount } from '../../auth/decorators/current-account.decorator';
+import { AccessTokenIssuedAt } from '../../auth/decorators/access-token-issued-at.decorator';
 import { AccountRoute } from '../../auth/decorators/account-route.decorator';
 import type { AuthAccount } from '../../auth/types/auth-account';
 import { LinkProviderDto } from './dto/link-provider.dto';
@@ -36,16 +37,26 @@ export class LoginMethodsController {
   linkProvider(
     @CurrentAccount() account: AuthAccount,
     @Body() dto: LinkProviderDto,
+    @AccessTokenIssuedAt() tokenIssuedAtMs: number,
   ) {
-    return this.loginMethods.linkProvider(account.accountId, dto);
+    return this.loginMethods.linkProvider(
+      account.accountId,
+      dto,
+      tokenIssuedAtMs,
+    );
   }
 
   @Post('local')
   linkPassword(
     @CurrentAccount() account: AuthAccount,
     @Body() dto: LinkPasswordDto,
+    @AccessTokenIssuedAt() tokenIssuedAtMs: number,
   ) {
-    return this.loginMethods.linkPassword(account.accountId, dto);
+    return this.loginMethods.linkPassword(
+      account.accountId,
+      dto,
+      tokenIssuedAtMs,
+    );
   }
 
   @Delete(':id')

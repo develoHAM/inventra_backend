@@ -70,7 +70,7 @@ In `findLiveSession`, a `ROTATED` (or reason-less) token coming back runs one tr
 
 ### 6. The app contract (rulings 7 and 8)
 
-- Single-flight refreshes: one refresh at a time; other calls wait for it (two refreshes with one token now give one 401).
+- Single-flight refreshes: one refresh at a time; other calls wait for it. Two refreshes with one token: if the second arrives while the first is still running, it gets a plain 401; if it arrives after the first finished, the reuse alarm signs out every device and emails the person.
 - Before logging out, wait for an in-flight refresh and log out with the newest refresh token.
 
 ## Testing
@@ -110,3 +110,14 @@ As designed. Measured: 1674 unit (106 suites), 394 e2e (19 suites, 39 migrations
 - `leaveInTransaction` takes an optional `cooldownUntil` (`Date | null`), and only `leave` passes it. The check sits after the owner count, in the branch that would hand the company over or close it, before the candidates are read.
 - Unlink compares the cooldown with a `now` taken just before its lock statement (as deletion does). A window that ends while the lock is waited for is enforced a moment longer, never shorter.
 - The e2e checks removing a member in the window, not changing a role: the role-change code has no cooldown check and didn't change.
+
+### The final review's fixes (2026-12-08)
+
+A fresh reviewer said "with fixes". The user decided:
+
+- **Fixed: the reuse alarm went off on every replay of the same copy.** Its lock now reads `signed_out_at`; when a sign-out everywhere already followed the copy's rotation (`refresh_tokens.revoked_at`), the alarm does nothing and the same 401 follows. Two replays at once give one alarm.
+- **Fixed: a number change or a link in flight could outlive a sign-out everywhere.** `PUT /me/phone`, linking a provider and adding a password re-check the access token's issue time under their lock, like `POST /devices`. The number change's new session is saved inside its transaction.
+- **Accepted (a known gap):** during the cooldown an owner can promote a member to OWNER, then leave as a non-last owner.
+- **Minors fixed:** `@AccessTokenIssuedAt()` fails closed; the alarm's tests use their own transaction mock; fake timers always restored; create's certificate delete asserted; this app-contract line; CLAUDE.md names the lock rule's exceptions; STATUS.md notes the rename migration's rolling-deploy caveat.
+
+Measured after the fixes (2026-12-14): 1688 unit (106 suites), 394 e2e (19 suites, 39 migrations; the alarm's second replay is part of e2e test 10, so the count didn't change).

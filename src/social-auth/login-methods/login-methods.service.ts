@@ -73,11 +73,13 @@ export class LoginMethodsService {
    * it's you". A conditional insert (ON CONFLICT DO NOTHING) covers both
    * rules at once: the identity is linked to nobody else, and this account
    * has no other login for that provider. Nothing inserted → 409, with the
-   * reason read afterwards.
+   * reason read afterwards. `tokenIssuedAtMs`: when the caller's access
+   * token was issued, re-checked under the lock.
    */
   async linkProvider(
     accountId: string,
     dto: LinkProviderDto,
+    tokenIssuedAtMs: number,
   ): Promise<LoginMethodSummary> {
     // the owner first: until then, the new provider isn't even asked
     await this.ownerProof.prove(accountId, dto.proof);
@@ -90,12 +92,22 @@ export class LoginMethodsService {
       // running now finishes first; then this matches nothing → 401.
       // Without it, the new row could land after the deletion removed the
       // others, and stay on a deleted account forever.
-      const locked = await transaction.account.updateMany({
+      const [account] = await transaction.account.updateManyAndReturn({
         where: { id: accountId, deletedAt: null },
         data: { updatedAt: new Date() },
+        select: { signedOutAt: true },
       });
-      if (locked.count === 0) {
+      if (!account) {
         throw new UnauthorizedException(); // deleted since the guard let this request in
+      }
+      // A sign-out everywhere (a password reset) committed while this waited
+      // for the lock: the guard and the proof ran before it, so this request
+      // belongs to a session that has just ended. No login is added for it.
+      if (
+        account.signedOutAt !== null &&
+        tokenIssuedAtMs < account.signedOutAt.getTime()
+      ) {
+        throw new UnauthorizedException();
       }
 
       const [linked] = await transaction.accountLoginMethod.createManyAndReturn(
@@ -153,10 +165,12 @@ export class LoginMethodsService {
   /**
    * Add an email + password login to a social-only account. The address must
    * be proven by an emailed code and must not be any other password login's.
+   * `tokenIssuedAtMs`: as in linkProvider.
    */
   async linkPassword(
     accountId: string,
     dto: LinkPasswordDto,
+    tokenIssuedAtMs: number,
   ): Promise<LoginMethodSummary> {
     // the owner first, before anything is read, hashed or spent
     await this.ownerProof.prove(accountId, dto.proof);
@@ -181,14 +195,22 @@ export class LoginMethodsService {
     const passwordHash = await this.passwords.hash(dto.password); // slow: outside the transaction
 
     return this.prisma.$transaction(async (transaction) => {
-      // The account lock, as in linkProvider: an account deleted meanwhile
-      // → 401, before the proof is spent.
-      const locked = await transaction.account.updateMany({
+      // The account lock, as in linkProvider: an account deleted meanwhile,
+      // or signed out everywhere since this access token was issued → 401,
+      // before the proof is spent.
+      const [account] = await transaction.account.updateManyAndReturn({
         where: { id: accountId, deletedAt: null },
         data: { updatedAt: new Date() },
+        select: { signedOutAt: true },
       });
-      if (locked.count === 0) {
+      if (!account) {
         throw new UnauthorizedException(); // deleted since the guard let this request in
+      }
+      if (
+        account.signedOutAt !== null &&
+        tokenIssuedAtMs < account.signedOutAt.getTime()
+      ) {
+        throw new UnauthorizedException();
       }
 
       // spent with the insert: if the insert is refused, the proof rolls back too

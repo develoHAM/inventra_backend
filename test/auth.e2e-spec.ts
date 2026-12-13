@@ -258,6 +258,30 @@ describe('Auth & Authorization (e2e)', () => {
         },
       }),
     );
+
+    // The member signs in again; then the same copy comes back. The alarm
+    // already ended every session that came from it, so it doesn't go off
+    // again: the same 401, and the session opened since keeps working.
+    const signedInAgain = await loginMember().expect(201);
+    const secondReplay = await request(typedServer())
+      .post('/auth/refresh')
+      .send({ refreshToken: oldRefresh as string })
+      .expect(401);
+    expect((secondReplay.body as { message: string }).message).toBe(
+      'Refresh token reuse detected',
+    );
+    const newSession = signedInAgain.body as {
+      accessToken: string;
+      refreshToken: string;
+    };
+    await request(typedServer())
+      .get('/auth/me')
+      .set('Authorization', `Bearer ${newSession.accessToken}`)
+      .expect(200);
+    await request(typedServer())
+      .post('/auth/refresh')
+      .send({ refreshToken: newSession.refreshToken })
+      .expect(201);
   }, 30_000); // the alert is delivered asynchronously (queue → worker)
 
   it('11. logout revokes the refresh token: a plain 401 later, and no other session is touched', async () => {

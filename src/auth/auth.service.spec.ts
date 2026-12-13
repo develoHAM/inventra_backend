@@ -681,6 +681,32 @@ describe('AuthService', () => {
     ...changes,
   });
 
+  /**
+   * The reuse alarm's transaction, on its OWN mocks: a statement that ran on
+   * this.prisma instead of the transaction would show up as missing here.
+   * `lockedRows`: what the lock returns (the account's last sign-out
+   * everywhere; [] = deleted).
+   */
+  const alarmTransaction = (
+    lockedRows: { signedOutAt: Date | null }[] = [{ signedOutAt: null }],
+  ) => {
+    const alarm = {
+      account: {
+        updateManyAndReturn: jest.fn().mockResolvedValue(lockedRows),
+        update: jest.fn().mockResolvedValue({}),
+      },
+      refreshToken: { updateMany: jest.fn().mockResolvedValue({ count: 2 }) },
+      deviceToken: {
+        findMany: jest.fn().mockResolvedValue([{ token: 'old-phone' }]),
+        deleteMany: jest.fn().mockResolvedValue({ count: 1 }),
+      },
+    };
+    transactions().mockImplementation(
+      async (work: (client: unknown) => Promise<unknown>) => work(alarm),
+    );
+    return alarm;
+  };
+
   describe('refresh (rotation + reuse detection)', () => {
     const refreshDto = { refreshToken: 'refresh-token-string' };
 
@@ -880,23 +906,26 @@ describe('AuthService', () => {
             revokedReason: reason,
           }),
         );
+        const alarm = alarmTransaction();
 
         await expect(service.refresh(refreshDto)).rejects.toThrow(
           new UnauthorizedException('Refresh token reuse detected'),
         );
-        // a sign-out everywhere, like a reset: under the live account lock…
-        expect(accountRows().updateMany).toHaveBeenCalledWith({
+        // a sign-out everywhere, like a reset: under the live account lock,
+        // which also reads the account's last sign-out everywhere…
+        expect(alarm.account.updateManyAndReturn).toHaveBeenCalledWith({
           where: { id: 'account-1', deletedAt: null },
           data: { updatedAt: ANY_DATE },
+          select: { signedOutAt: true },
         });
         // …older access tokens refused from now on…
-        expect(accountRows().update).toHaveBeenCalledWith({
+        expect(alarm.account.update).toHaveBeenCalledWith({
           where: { id: 'account-1' },
           data: { signedOutAt: ANY_DATE },
         });
         // …every session, whichever company each had open, ended on purpose
         // (so none of THEM sets the alarm off again)…
-        expect(refreshTokens().updateMany).toHaveBeenCalledWith({
+        expect(alarm.refreshToken.updateMany).toHaveBeenCalledWith({
           where: { accountId: 'account-1', revokedAt: null },
           data: {
             revokedAt: ANY_DATE,
@@ -904,13 +933,17 @@ describe('AuthService', () => {
           },
         });
         // …and the devices read, then removed
-        expect(deviceRows().findMany).toHaveBeenCalledWith({
+        expect(alarm.deviceToken.findMany).toHaveBeenCalledWith({
           where: { accountId: 'account-1' },
           select: { token: true },
         });
-        expect(deviceRows().deleteMany).toHaveBeenCalledWith({
+        expect(alarm.deviceToken.deleteMany).toHaveBeenCalledWith({
           where: { accountId: 'account-1' },
         });
+        // every write went through the transaction, none through this.prisma
+        expect(accountRows().update).not.toHaveBeenCalled();
+        expect(refreshTokens().updateMany).not.toHaveBeenCalled();
+        expect(deviceRows().deleteMany).not.toHaveBeenCalled();
         // after the commit, the alert, with one last push to those devices
         expect(eventEmitter.emit).toHaveBeenCalledWith(
           NotificationEvent.ACCOUNT_REUSE_DETECTED,
@@ -926,26 +959,84 @@ describe('AuthService', () => {
 
     it('the alarm reads its sign-out moment AFTER the account lock (later than any token issued while it waited)', async () => {
       jest.useFakeTimers({ now: new Date('2026-12-07T09:00:00.000Z') });
-      const afterTheWait = new Date('2026-12-07T09:00:03.000Z');
+      try {
+        const afterTheWait = new Date('2026-12-07T09:00:03.000Z');
+        refreshTokens().findUnique.mockResolvedValue(
+          storedSession({
+            revokedAt: new Date('2027-01-01T00:00:00Z'),
+            revokedReason: RefreshTokenRevokedReason.ROTATED,
+          }),
+        );
+        const alarm = alarmTransaction();
+        alarm.account.updateManyAndReturn.mockImplementation(() => {
+          jest.setSystemTime(afterTheWait); // the lock made us wait 3 s
+          return Promise.resolve([{ signedOutAt: null }]);
+        });
+
+        await expect(service.refresh(refreshDto)).rejects.toThrow(
+          UnauthorizedException,
+        );
+        expect(alarm.account.update).toHaveBeenCalledWith({
+          where: { id: 'account-1' },
+          data: { signedOutAt: afterTheWait },
+        });
+      } finally {
+        jest.useRealTimers(); // even when an expectation fails
+      }
+    });
+
+    it.each([
+      [
+        'after the rotation (this alarm, on an earlier replay)',
+        '2027-01-01T00:05:00Z',
+      ],
+      ['at the very moment of the rotation', '2027-01-01T00:00:00Z'],
+    ])(
+      'the same copy replayed after a sign-out everywhere %s → the same 401, but nothing signed out again and no second alert',
+      async (_label, signedOutAt) => {
+        refreshTokens().findUnique.mockResolvedValue(
+          storedSession({
+            revokedAt: new Date('2027-01-01T00:00:00Z'), // when it was rotated
+            revokedReason: RefreshTokenRevokedReason.ROTATED,
+          }),
+        );
+        const alarm = alarmTransaction([
+          { signedOutAt: new Date(signedOutAt) },
+        ]);
+
+        await expect(service.refresh(refreshDto)).rejects.toThrow(
+          new UnauthorizedException('Refresh token reuse detected'),
+        );
+        // every session that came from this token has already ended: the
+        // sessions opened since (a new sign-in) are left alone
+        expect(alarm.account.update).not.toHaveBeenCalled();
+        expect(alarm.refreshToken.updateMany).not.toHaveBeenCalled();
+        expect(alarm.deviceToken.findMany).not.toHaveBeenCalled();
+        expect(alarm.deviceToken.deleteMany).not.toHaveBeenCalled();
+        expect(eventEmitter.emit).not.toHaveBeenCalled();
+      },
+    );
+
+    it('a sign-out everywhere from BEFORE the rotation (an older reset) ended none of its sessions: the alarm runs', async () => {
       refreshTokens().findUnique.mockResolvedValue(
         storedSession({
           revokedAt: new Date('2027-01-01T00:00:00Z'),
           revokedReason: RefreshTokenRevokedReason.ROTATED,
         }),
       );
-      accountRows().updateMany.mockImplementation(() => {
-        jest.setSystemTime(afterTheWait); // the lock made us wait 3 s
-        return Promise.resolve({ count: 1 });
-      });
+      const alarm = alarmTransaction([
+        { signedOutAt: new Date('2026-12-31T23:00:00Z') },
+      ]);
 
       await expect(service.refresh(refreshDto)).rejects.toThrow(
-        UnauthorizedException,
+        new UnauthorizedException('Refresh token reuse detected'),
       );
-      expect(accountRows().update).toHaveBeenCalledWith({
-        where: { id: 'account-1' },
-        data: { signedOutAt: afterTheWait },
-      });
-      jest.useRealTimers();
+      expect(alarm.account.update).toHaveBeenCalled();
+      expect(alarm.refreshToken.updateMany).toHaveBeenCalled();
+      expect(eventEmitter.emit).toHaveBeenCalledWith(
+        NotificationEvent.ACCOUNT_REUSE_DETECTED,
+        { accountId: 'account-1', signedOutDeviceTokens: ['old-phone'] },
+      );
     });
 
     it('the alarm on a DELETED account: nothing left to sign out (no writes, no alert), the same 401', async () => {
@@ -955,14 +1046,14 @@ describe('AuthService', () => {
           revokedReason: RefreshTokenRevokedReason.ROTATED,
         }),
       );
-      accountRows().updateMany.mockResolvedValue({ count: 0 });
+      const alarm = alarmTransaction([]); // the lock matched nothing
 
       await expect(service.refresh(refreshDto)).rejects.toThrow(
         new UnauthorizedException('Refresh token reuse detected'),
       );
-      expect(accountRows().update).not.toHaveBeenCalled();
-      expect(refreshTokens().updateMany).not.toHaveBeenCalled();
-      expect(deviceRows().deleteMany).not.toHaveBeenCalled();
+      expect(alarm.account.update).not.toHaveBeenCalled();
+      expect(alarm.refreshToken.updateMany).not.toHaveBeenCalled();
+      expect(alarm.deviceToken.deleteMany).not.toHaveBeenCalled();
       expect(eventEmitter.emit).not.toHaveBeenCalled();
     });
 
@@ -1107,11 +1198,12 @@ describe('AuthService', () => {
           revokedReason: RefreshTokenRevokedReason.ROTATED,
         }),
       );
+      const alarm = alarmTransaction();
 
       await expect(service.switchProfile(caller, switchDto)).rejects.toThrow(
         new UnauthorizedException('Refresh token reuse detected'),
       );
-      expect(prisma.refreshToken.updateMany).toHaveBeenCalledWith({
+      expect(alarm.refreshToken.updateMany).toHaveBeenCalledWith({
         where: { accountId: 'account-1', revokedAt: null },
         data: {
           revokedAt: ANY_DATE,
@@ -1141,6 +1233,49 @@ describe('AuthService', () => {
         new UnauthorizedException('Invalid refresh token'),
       );
       expect(prisma.refreshToken.findUnique).not.toHaveBeenCalled();
+    });
+  });
+
+  describe('startSession', () => {
+    it('saves the new refresh row through this.prisma by default', async () => {
+      await service.startSession('account-1', openProfile());
+
+      expect(refreshTokens().create).toHaveBeenCalledWith({
+        data: {
+          accountId: 'account-1',
+          profileId: 'profile-1',
+          tokenHash: 'hashed-refresh',
+          expiresAt: ANY_DATE,
+        },
+      });
+    });
+
+    it("saves it through the caller's transaction when given one (the number change: the new session commits or rolls back with the change)", async () => {
+      const sessionClient = {
+        refreshToken: { create: jest.fn().mockResolvedValue({}) },
+      };
+
+      const result = await service.startSession(
+        'account-1',
+        openProfile(),
+        sessionClient as unknown as Parameters<AuthService['startSession']>[2],
+      );
+
+      expect(sessionClient.refreshToken.create).toHaveBeenCalledWith({
+        data: {
+          accountId: 'account-1',
+          profileId: 'profile-1',
+          tokenHash: 'hashed-refresh',
+          expiresAt: ANY_DATE,
+        },
+      });
+      expect(refreshTokens().create).not.toHaveBeenCalled();
+      expect(result).toEqual({
+        accessToken: 'access-token',
+        refreshToken: 'refresh-token',
+        profile: openProfile(),
+        companies: companies,
+      });
     });
   });
 

@@ -88,13 +88,16 @@ export class AuthService {
    * Every way of signing in ends here (password and social login, refresh,
    * switch): a new session with this profile open (or none), plus the
    * company dropdown. The caller has already decided WHICH profile.
+   * `client`: `this.prisma`, or the caller's transaction (the number change),
+   * so the new session commits or rolls back with the rest of it.
    */
   async startSession(
     accountId: string,
     profile: OpenProfileSummary | null,
+    client: Prisma.TransactionClient = this.prisma,
   ): Promise<SessionResponse> {
     const tokens = await this.issueSessionFor(
-      this.prisma,
+      client,
       accountId,
       profile?.id ?? null,
     );
@@ -385,7 +388,7 @@ export class AuthService {
         stored.revokedReason === null ||
         stored.revokedReason === RefreshTokenRevokedReason.ROTATED
       ) {
-        await this.signOutAfterReuse(stored.accountId);
+        await this.signOutAfterReuse(stored.accountId, stored.revokedAt);
         throw new UnauthorizedException('Refresh token reuse detected');
       }
       // Logged out, or signed out everywhere on purpose (a password reset,
@@ -404,16 +407,30 @@ export class AuthService {
    * reset: under the live account lock, the moment read after it; access
    * tokens issued before it refused; every session ended; the devices
    * removed after one last alert. A deleted account has nothing left to sign
-   * out.
+   * out, and neither has an account signed out everywhere since the copied
+   * token was rotated: a copy replayed again doesn't go off again.
    */
-  private async signOutAfterReuse(accountId: string): Promise<void> {
+  private async signOutAfterReuse(
+    accountId: string,
+    rotatedAt: Date, // when the copied token was exchanged for a newer one
+  ): Promise<void> {
     const signedOut = await this.prisma.$transaction(async (transaction) => {
-      const locked = await transaction.account.updateMany({
+      // The lock, on a live account, reading its last sign-out everywhere
+      // (under the lock: a second replay waiting here sees the first's).
+      const [account] = await transaction.account.updateManyAndReturn({
         where: { id: accountId, deletedAt: null },
         data: { updatedAt: new Date() },
+        select: { signedOutAt: true },
       });
-      if (locked.count === 0) {
+      if (!account) {
         return null; // deleted: its sessions and devices are already gone
+      }
+      // Signed out everywhere since this token was rotated (this alarm, on an
+      // earlier replay of the same copy; a reset; a number change): every
+      // session that came from it has ended, and any opened since isn't
+      // its. Nothing to do; the caller still answers the same 401.
+      if (account.signedOutAt !== null && account.signedOutAt >= rotatedAt) {
+        return null;
       }
       // read only now that we hold the lock: later than any token a
       // refresh holding it before us issued

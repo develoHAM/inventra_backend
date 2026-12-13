@@ -1,6 +1,7 @@
 import { Body, Controller, Put } from '@nestjs/common';
 import { AccountRoute } from '../auth/decorators/account-route.decorator';
 import { CurrentAccount } from '../auth/decorators/current-account.decorator';
+import { AccessTokenIssuedAt } from '../auth/decorators/access-token-issued-at.decorator';
 import type { AuthAccount } from '../auth/types/auth-account';
 import type { SessionResponse } from '../auth/types/session-response';
 import { PhoneChangeService } from './phone-change.service';
@@ -21,7 +22,8 @@ export class PhoneChangeController {
   changePhone(
     @CurrentAccount() account: AuthAccount,
     @Body() dto: ChangePhoneDto,
+    @AccessTokenIssuedAt() tokenIssuedAtMs: number,
   ): Promise<SessionResponse> {
-    return this.phoneChange.changePhone(account, dto);
+    return this.phoneChange.changePhone(account, dto, tokenIssuedAtMs);
   }
 }

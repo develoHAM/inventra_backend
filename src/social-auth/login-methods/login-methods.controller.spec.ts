@@ -89,18 +89,21 @@ describe('LoginMethodsController', () => {
     const unlinkDto = { proof: proof };
 
     await controller.list(caller);
-    await controller.linkProvider(caller, linkBody);
-    await controller.linkPassword(caller, passwordDto);
+    await controller.linkProvider(caller, linkBody, 1_765_000_000_123);
+    await controller.linkPassword(caller, passwordDto, 1_765_000_000_123);
     await controller.unlink(caller, 'lm-1', unlinkDto);
 
     expect(loginMethods.list).toHaveBeenCalledWith('account-1');
+    // the links also get the access token's issue time, re-checked under the lock
     expect(loginMethods.linkProvider).toHaveBeenCalledWith(
       'account-1',
       linkBody,
+      1_765_000_000_123,
     );
     expect(loginMethods.linkPassword).toHaveBeenCalledWith(
       'account-1',
       passwordDto,
+      1_765_000_000_123,
     );
     expect(loginMethods.unlink).toHaveBeenCalledWith(
       'account-1',

@@ -24,7 +24,7 @@ const ANY_DATE: unknown = expect.any(Date);
 describe('PhoneChangeService', () => {
   let service: PhoneChangeService;
   let timeline: string[];
-  let lockedRows: { phone: string }[];
+  let lockedRows: { phone: string; signedOutAt: Date | null }[];
   let tx: {
     account: { updateManyAndReturn: jest.Mock; update: jest.Mock };
     refreshToken: { updateMany: jest.Mock };
@@ -45,6 +45,8 @@ describe('PhoneChangeService', () => {
     accountId: 'account-of-kim',
     profileId: 'profile-of-kim',
   };
+  // when the caller's access token was issued (the guard hands it over)
+  const tokenIssuedAtMs = new Date('2026-12-06T08:50:00.000Z').getTime();
   const oldPhone = '01011112222';
   const newPhone = '01033334444';
   const proof = { type: 'password' as const, password: 'kims-password' };
@@ -75,7 +77,7 @@ describe('PhoneChangeService', () => {
 
   beforeEach(() => {
     timeline = [];
-    lockedRows = [{ phone: oldPhone }];
+    lockedRows = [{ phone: oldPhone, signedOutAt: null }];
     tx = {
       account: {
         updateManyAndReturn: jest.fn(() => {
@@ -130,8 +132,10 @@ describe('PhoneChangeService', () => {
     jest.useRealTimers();
   });
 
-  it('in this order: the proof outside; one transaction (lock, spend, claim, release, write, revoke, devices); then the event and a new session', async () => {
-    await expect(service.changePhone(kim, dto)).resolves.toEqual(session);
+  it('in this order: the proof outside; one transaction (lock, spend, claim, release, write, revoke, devices, the new session); then the event', async () => {
+    await expect(
+      service.changePhone(kim, dto, tokenIssuedAtMs),
+    ).resolves.toEqual(session);
 
     expect(timeline).toEqual([
       'prove',
@@ -143,15 +147,15 @@ describe('PhoneChangeService', () => {
       'revoke sessions',
       'read devices',
       'delete devices',
-      'commit',
-      `emit ${NotificationEvent.ACCOUNT_PHONE_CHANGED}`,
       'find profile',
       'start session',
+      'commit',
+      `emit ${NotificationEvent.ACCOUNT_PHONE_CHANGED}`,
     ]);
   });
 
   it("asks for the owner's proof first", async () => {
-    await service.changePhone(kim, dto);
+    await service.changePhone(kim, dto, tokenIssuedAtMs);
 
     expect(ownerProof.prove).toHaveBeenCalledWith('account-of-kim', proof);
   });
@@ -161,39 +165,63 @@ describe('PhoneChangeService', () => {
       new BadRequestException('Password is incorrect'),
     );
 
-    await expect(service.changePhone(kim, dto)).rejects.toThrow(
-      new BadRequestException('Password is incorrect'),
-    );
+    await expect(
+      service.changePhone(kim, dto, tokenIssuedAtMs),
+    ).rejects.toThrow(new BadRequestException('Password is incorrect'));
     expect(prisma.$transaction).not.toHaveBeenCalled();
     expect(phoneVerification.consume).not.toHaveBeenCalled();
     expect(eventEmitter.emit).not.toHaveBeenCalled();
     expect(auth.startSession).not.toHaveBeenCalled();
   });
 
-  it('locks only a live account, and reads its number in the same statement', async () => {
-    await service.changePhone(kim, dto);
+  it('locks only a live account, and reads its number and its last sign-out everywhere in the same statement', async () => {
+    await service.changePhone(kim, dto, tokenIssuedAtMs);
 
     expect(tx.account.updateManyAndReturn).toHaveBeenCalledWith({
       where: { id: 'account-of-kim', deletedAt: null },
       data: { updatedAt: ANY_DATE },
-      select: { phone: true },
+      select: { phone: true, signedOutAt: true },
     });
+  });
+
+  it("a sign-out everywhere committed while this waited for the lock (a password reset): the caller's access token is older → 401, nothing else runs, the proof not spent", async () => {
+    lockedRows = [
+      { phone: oldPhone, signedOutAt: new Date(tokenIssuedAtMs + 1000) },
+    ];
+
+    await expect(
+      service.changePhone(kim, dto, tokenIssuedAtMs),
+    ).rejects.toBeInstanceOf(UnauthorizedException);
+    expect(timeline).toEqual(['prove', 'lock account']);
+    expect(phoneVerification.consume).not.toHaveBeenCalled();
+    expect(eventEmitter.emit).not.toHaveBeenCalled();
+    expect(auth.startSession).not.toHaveBeenCalled();
+  });
+
+  it('a token issued at or after the last sign-out everywhere (a session opened since) → the change goes ahead', async () => {
+    lockedRows = [{ phone: oldPhone, signedOutAt: new Date(tokenIssuedAtMs) }];
+
+    await expect(
+      service.changePhone(kim, dto, tokenIssuedAtMs),
+    ).resolves.toEqual(session);
   });
 
   it('the account was deleted meanwhile (the lock matched nothing) → 401, nothing else runs', async () => {
     lockedRows = [];
 
-    await expect(service.changePhone(kim, dto)).rejects.toBeInstanceOf(
-      UnauthorizedException,
-    );
+    await expect(
+      service.changePhone(kim, dto, tokenIssuedAtMs),
+    ).rejects.toBeInstanceOf(UnauthorizedException);
     expect(timeline).toEqual(['prove', 'lock account']);
     expect(eventEmitter.emit).not.toHaveBeenCalled();
   });
 
   it('the number it already has → 400, before the proof of it is spent', async () => {
-    lockedRows = [{ phone: newPhone }];
+    lockedRows = [{ phone: newPhone, signedOutAt: null }];
 
-    await expect(service.changePhone(kim, dto)).rejects.toThrow(
+    await expect(
+      service.changePhone(kim, dto, tokenIssuedAtMs),
+    ).rejects.toThrow(
       new BadRequestException('This is already your phone number'),
     );
     expect(phoneVerification.consume).not.toHaveBeenCalled();
@@ -201,7 +229,7 @@ describe('PhoneChangeService', () => {
   });
 
   it('spends a CHANGE_PHONE proof of the NEW number, inside the transaction', async () => {
-    await service.changePhone(kim, dto);
+    await service.changePhone(kim, dto, tokenIssuedAtMs);
 
     expect(phoneVerification.consume).toHaveBeenCalledWith(tx, {
       token: 'change-phone-token',
@@ -215,16 +243,16 @@ describe('PhoneChangeService', () => {
       new BadRequestException('Invalid or expired verification token'),
     );
 
-    await expect(service.changePhone(kim, dto)).rejects.toThrow(
-      BadRequestException,
-    );
+    await expect(
+      service.changePhone(kim, dto, tokenIssuedAtMs),
+    ).rejects.toThrow(BadRequestException);
     expect(accounts.claimPhone).not.toHaveBeenCalled();
     expect(tx.account.update).not.toHaveBeenCalled();
     expect(eventEmitter.emit).not.toHaveBeenCalled();
   });
 
   it('claims the new number for this account', async () => {
-    await service.changePhone(kim, dto);
+    await service.changePhone(kim, dto, tokenIssuedAtMs);
 
     expect(accounts.claimPhone).toHaveBeenCalledWith(
       tx,
@@ -236,9 +264,9 @@ describe('PhoneChangeService', () => {
   it('another live account holds the new number (the claim inserted nothing) → 409; rolled back, so the proof is not spent', async () => {
     accounts.claimPhone.mockResolvedValue(false);
 
-    await expect(service.changePhone(kim, dto)).rejects.toThrow(
-      new ConflictException('Phone already registered'),
-    );
+    await expect(
+      service.changePhone(kim, dto, tokenIssuedAtMs),
+    ).rejects.toThrow(new ConflictException('Phone already registered'));
     expect(accounts.releasePhone).not.toHaveBeenCalled();
     expect(tx.account.update).not.toHaveBeenCalled();
     expect(tx.refreshToken.updateMany).not.toHaveBeenCalled();
@@ -259,7 +287,7 @@ describe('PhoneChangeService', () => {
       return Promise.resolve(lockedRows);
     });
 
-    await service.changePhone(kim, dto);
+    await service.changePhone(kim, dto, tokenIssuedAtMs);
 
     expect(tx.account.update).toHaveBeenCalledWith(
       expect.objectContaining({
@@ -269,7 +297,7 @@ describe('PhoneChangeService', () => {
   });
 
   it('releases the old number (as read by the lock), so someone else may take it', async () => {
-    await service.changePhone(kim, dto);
+    await service.changePhone(kim, dto, tokenIssuedAtMs);
 
     expect(accounts.releasePhone).toHaveBeenCalledWith(
       tx,
@@ -281,7 +309,7 @@ describe('PhoneChangeService', () => {
   it('writes the new number on the account, starting the 7-day cooldown in the same statement, and ends every one of its sessions (all devices)', async () => {
     jest.useFakeTimers({ now: new Date('2026-12-06T09:00:00.000Z') });
 
-    await service.changePhone(kim, dto);
+    await service.changePhone(kim, dto, tokenIssuedAtMs);
 
     expect(tx.account.update).toHaveBeenCalledWith({
       where: { id: 'account-of-kim' },
@@ -303,7 +331,7 @@ describe('PhoneChangeService', () => {
   });
 
   it("signs every device out of pushes too: reads the account's device tokens, then deletes them (this device's included: it registers again)", async () => {
-    await service.changePhone(kim, dto);
+    await service.changePhone(kim, dto, tokenIssuedAtMs);
 
     expect(tx.deviceToken.findMany).toHaveBeenCalledWith({
       where: { accountId: 'account-of-kim' },
@@ -315,7 +343,7 @@ describe('PhoneChangeService', () => {
   });
 
   it('after the commit: account.phoneChanged with the devices it signed out (the alert email, and one last push to each)', async () => {
-    await service.changePhone(kim, dto);
+    await service.changePhone(kim, dto, tokenIssuedAtMs);
 
     expect(eventEmitter.emit).toHaveBeenCalledWith(
       NotificationEvent.ACCOUNT_PHONE_CHANGED,
@@ -327,22 +355,38 @@ describe('PhoneChangeService', () => {
   });
 
   it('this device stays signed in: a new session, with the company it had open', async () => {
-    await expect(service.changePhone(kim, dto)).resolves.toEqual(session);
+    await expect(
+      service.changePhone(kim, dto, tokenIssuedAtMs),
+    ).resolves.toEqual(session);
 
     expect(accounts.findProfileToOpen).toHaveBeenCalledWith(
       'account-of-kim',
       'profile-of-kim',
     );
+    // through the transaction: saved before the commit, so a reset landing
+    // right after it ends this session too
     expect(auth.startSession).toHaveBeenCalledWith(
       'account-of-kim',
       openProfile,
+      tx,
     );
+  });
+
+  it("the new session can't be saved → the whole change rolls back: no commit, no event", async () => {
+    auth.startSession.mockRejectedValue(new Error('db down'));
+
+    await expect(
+      service.changePhone(kim, dto, tokenIssuedAtMs),
+    ).rejects.toThrow('db down');
+    expect(timeline).not.toContain('commit');
+    expect(eventEmitter.emit).not.toHaveBeenCalled();
   });
 
   it('no company open (the admin, or before joining one) → the new session opens none unless one can be', async () => {
     await service.changePhone(
       { accountId: 'account-of-kim', profileId: null },
       dto,
+      tokenIssuedAtMs,
     );
 
     expect(accounts.findProfileToOpen).toHaveBeenCalledWith(
@@ -354,7 +398,9 @@ describe('PhoneChangeService', () => {
   it('a failure mid-way rolls everything back: no event, no session', async () => {
     tx.refreshToken.updateMany.mockRejectedValue(new Error('db down'));
 
-    await expect(service.changePhone(kim, dto)).rejects.toThrow('db down');
+    await expect(
+      service.changePhone(kim, dto, tokenIssuedAtMs),
+    ).rejects.toThrow('db down');
     expect(eventEmitter.emit).not.toHaveBeenCalled();
     expect(auth.startSession).not.toHaveBeenCalled();
   });

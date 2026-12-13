@@ -123,3 +123,15 @@
 - [ ] **Step 6 (human):** the e2e. Expected: all green.
 - [ ] **Step 7 (Claude): the docs**, measured counts only.
 - [ ] **Step 8:** Commit and push: `feat(accounts)!: the 7-day cooldown also blocks leaving as the last owner and unlinking; docs`.
+
+### Final review fix pass (no migration) — ✅ done (unit 1688, e2e 394, measured 2026-12-14)
+
+A fresh reviewer (range `69d1cad..30e7e7e`) said "with fixes". The user's decisions (2026-12-08): fix #1 and #2, accept #3 as a known gap, fix the minors.
+
+**As built:**
+- **#1, a copied refresh token signs the account out at most once:** `signOutAfterReuse(accountId, rotatedAt)` gets the copy's `refresh_tokens.revoked_at`; its lock (`updateManyAndReturn`, live account) reads `signed_out_at`; `signedOutAt >= rotatedAt` → nothing written, no alert, the same 401. Two replays at once: the second reads the first's sign-out under the lock.
+- **#2, a number change or a link can't outlive a sign-out everywhere:** `PUT /me/phone`, `POST /accounts/me/login-methods` and `POST /accounts/me/login-methods/local` take `@AccessTokenIssuedAt()`; each lock reads `signed_out_at`, and a token issued before it → 401 (nothing written, no proof spent). The number change's new session is saved inside its transaction (`AuthService.startSession(accountId, profile, client = this.prisma)`).
+- **#3 accepted:** promoting a member to OWNER and then leaving during the cooldown (STATUS.md, the known gap).
+- **Minors:** `@AccessTokenIssuedAt()` fails closed (not a finite number → 401); the alarm's unit tests run on their own transaction mock; the fake-timer test restores real timers in `finally`; create's 401 test asserts the certificate delete; the app-contract line on a second concurrent refresh; CLAUDE.md names the lock rule's exceptions; STATUS.md's rolling-deploy note.
+- **E2e:** test 10 signs in again after the alarm, replays the same copy (401 `Refresh token reuse detected`), and the new session keeps working (`GET /auth/me` 200, its refresh 201).
+- RED 25 failed (6 suites) → GREEN 1688/1688 (106 suites); build, tsc and lint clean.

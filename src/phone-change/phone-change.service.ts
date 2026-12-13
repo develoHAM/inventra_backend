@@ -38,26 +38,37 @@ export class PhoneChangeService {
    * Proven twice: the owner is here (prove), and the new number is theirs
    * (a CHANGE_PHONE proof). Every refusal inside the transaction throws, so
    * it all rolls back and the phone proof stays unspent. Every other
-   * session ends; this device gets a new one.
+   * session ends; this device gets a new one, saved inside the transaction.
+   * `tokenIssuedAtMs`: when the caller's access token was issued.
    */
   async changePhone(
     account: AuthAccount,
     dto: ChangePhoneDto,
+    tokenIssuedAtMs: number,
   ): Promise<SessionResponse> {
     // outside the transaction: argon2 or a provider call must not hold a lock
     await this.ownerProof.prove(account.accountId, dto.proof);
 
-    const signedOut = await this.prisma.$transaction(async (transaction) => {
-      // 1. The account lock, on a live account only, reading its number in
-      // the same statement. A deletion running now finishes first; then
-      // this matches nothing.
+    const changed = await this.prisma.$transaction(async (transaction) => {
+      // 1. The account lock, on a live account only, reading its number and
+      // its last sign-out everywhere in the same statement. A deletion
+      // running now finishes first; then this matches nothing.
       const [locked] = await transaction.account.updateManyAndReturn({
         where: { id: account.accountId, deletedAt: null },
         data: { updatedAt: new Date() },
-        select: { phone: true },
+        select: { phone: true, signedOutAt: true },
       });
       if (!locked) {
         throw new UnauthorizedException(); // deleted since the guard let this request in
+      }
+      // A sign-out everywhere (a password reset) committed while this waited
+      // for the lock: the guard and the proof both ran before it, so this
+      // request belongs to a session that has just ended.
+      if (
+        locked.signedOutAt !== null &&
+        tokenIssuedAtMs < locked.signedOutAt.getTime()
+      ) {
+        throw new UnauthorizedException();
       }
       // The sign-out moment, read only now that we hold the lock: later
       // than any access token a refresh holding it before us issued.
@@ -128,21 +139,32 @@ export class PhoneChangeService {
       await transaction.deviceToken.deleteMany({
         where: { accountId: account.accountId },
       });
-      return devices.map((device) => device.token);
+
+      // 7. This device's new session, with the company it had open (if it
+      // still can be opened), saved through the transaction: a reset
+      // landing right after the commit sees it, and ends it too.
+      const profile = await this.accounts.findProfileToOpen(
+        account.accountId,
+        account.profileId,
+      );
+      const session = await this.auth.startSession(
+        account.accountId,
+        profile,
+        transaction,
+      );
+      return {
+        signedOut: devices.map((device) => device.token),
+        session: session,
+      };
     });
 
-    // After the commit: the alert, then this device's new session, with the
-    // company it had open (if it still can be opened).
+    // After the commit: the alert (never for a change that rolled back).
     const event: AccountPhoneChangedEvent = {
       accountId: account.accountId,
-      signedOutDeviceTokens: signedOut,
+      signedOutDeviceTokens: changed.signedOut,
     };
     this.eventEmitter.emit(NotificationEvent.ACCOUNT_PHONE_CHANGED, event);
 
-    const profile = await this.accounts.findProfileToOpen(
-      account.accountId,
-      account.profileId,
-    );
-    return this.auth.startSession(account.accountId, profile);
+    return changed.session;
   }
 }
