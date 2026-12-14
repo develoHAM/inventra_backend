@@ -5,7 +5,7 @@ import {
   MessagingErrorCode,
   getMessaging,
 } from 'firebase-admin/messaging';
-import { NotificationSender, OutgoingMessage } from './notification-channel';
+import { OutgoingMessage } from './notification-channel';
 import { DeadDeviceTokenError, PushSender } from './push-sender';
 
 /**

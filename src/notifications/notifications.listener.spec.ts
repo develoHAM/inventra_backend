@@ -1,5 +1,4 @@
 import { NotificationsListener } from './notifications.listener';
-import { NotificationChannel } from '../generated/prisma/enums';
 import { NotificationEvent } from './notification-events';
 import { notificationTemplates } from './notification-templates';
 

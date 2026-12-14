@@ -7,7 +7,6 @@ import {
   ReservationStatus,
   TransactionSourceType,
 } from '../generated/prisma/enums';
-import { StockChange } from '../inventory/stock-change';
 
 @Injectable()
 export class ReservationExpiryService {

@@ -4,13 +4,9 @@ import {
   IsNotEmpty,
   IsOptional,
   IsString,
-  IsUUID,
   Min,
 } from 'class-validator';
-import {
-  InventoryTransactionType,
-  TransactionSourceType,
-} from '../../generated/prisma/enums';
+import { InventoryTransactionType } from '../../generated/prisma/enums';
 
 export class CreateTransactionDto {
   @IsEnum(InventoryTransactionType)

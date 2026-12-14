@@ -1,5 +1,5 @@
 import { Injectable, Logger } from '@nestjs/common';
-import { NotificationSender, OutgoingMessage } from './notification-channel';
+import { OutgoingMessage } from './notification-channel';
 import { DeadDeviceTokenError, PushSender } from './push-sender';
 
 /** Dev/e2e push: nothing leaves the machine. Keeps an outbox for tests. */
