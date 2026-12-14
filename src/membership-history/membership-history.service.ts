@@ -1,4 +1,5 @@
-import { BadRequestException, Injectable } from '@nestjs/common';
+import { Injectable } from '@nestjs/common';
+import { InvalidInputError } from '../common/errors/domain-errors';
 import { PrismaService } from '../prisma/prisma.service';
 import { Prisma } from '../generated/prisma/client';
 import type { MembershipChangeInput } from './membership-change';
@@ -57,7 +58,7 @@ export class MembershipHistoryService {
         select: { id: true },
       });
       if (!bookmark) {
-        throw new BadRequestException('This cursor is not from this history');
+        throw new InvalidInputError('This cursor is not from this history');
       }
     }
 

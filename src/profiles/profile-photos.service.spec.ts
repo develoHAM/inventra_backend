@@ -1,4 +1,3 @@
-import { BadRequestException } from '@nestjs/common';
 import { ProfilePhotosService } from './profile-photos.service';
 import { AuthProfile } from '../auth/types/auth-profile';
 import { ProfileStatus } from '../generated/prisma/enums';
@@ -103,7 +102,10 @@ describe('ProfilePhotosService', () => {
         service.confirmAvatar(caller, {
           key: 'profiles/other-user/x.jpg',
         } as any),
-      ).rejects.toThrow(BadRequestException);
+      ).rejects.toMatchObject({
+        name: 'InvalidInputError',
+        message: 'Key does not belong to you',
+      });
       expect(storage.objectExists).not.toHaveBeenCalled();
     });
 
@@ -118,7 +120,10 @@ describe('ProfilePhotosService', () => {
         service.confirmAvatar(caller, {
           key: 'profiles/manager-1/x.jpg',
         } as any),
-      ).rejects.toThrow(BadRequestException);
+      ).rejects.toMatchObject({
+        name: 'InvalidInputError',
+        message: 'Uploaded object not found',
+      });
       expect(prisma.profile.update).not.toHaveBeenCalled();
     });
 

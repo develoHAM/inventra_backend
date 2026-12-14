@@ -1,9 +1,3 @@
-import {
-  BadRequestException,
-  ConflictException,
-  ForbiddenException,
-  NotFoundException,
-} from '@nestjs/common';
 import { ProfilesService } from './profiles.service';
 import { OwnershipService } from '../authorization/ownership.service';
 import type { AuthProfile } from '../auth/types/auth-profile';
@@ -398,7 +392,11 @@ describe('ProfilesService', () => {
 
       await expect(
         service.approve(admin, 'owner-9', { roleId: 4, cornerId: null }),
-      ).rejects.toThrow(BadRequestException);
+      ).rejects.toMatchObject({
+        name: 'InvalidInputError',
+        message:
+          'This is a company owner awaiting company approval; approve the company instead',
+      });
       expect(prisma.$transaction).not.toHaveBeenCalled();
       expect(eventEmitter.emit).not.toHaveBeenCalled();
     });
@@ -413,7 +411,10 @@ describe('ProfilesService', () => {
           roleId: 3,
           cornerId: 'corner-b',
         }),
-      ).rejects.toThrow(ForbiddenException);
+      ).rejects.toMatchObject({
+        name: 'NotAllowedError',
+        message: 'Only owners and managers can approve members',
+      });
       expect(prisma.$transaction).not.toHaveBeenCalled();
     });
 
@@ -581,9 +582,10 @@ describe('ProfilesService', () => {
             roleId: 3,
             cornerId: 'corner-a',
           }),
-        ).rejects.toThrow(
-          new ForbiddenException('Managers can approve only as staff'),
-        );
+        ).rejects.toMatchObject({
+          name: 'NotAllowedError',
+          message: 'Managers can approve only as staff',
+        });
         expect(prisma.$transaction).not.toHaveBeenCalled();
       });
 
@@ -592,9 +594,10 @@ describe('ProfilesService', () => {
 
         await expect(
           service.approve(manager, 'member-1', { roleId: 2, cornerId: null }),
-        ).rejects.toThrow(
-          new ForbiddenException('Managers can approve only as staff'),
-        );
+        ).rejects.toMatchObject({
+          name: 'NotAllowedError',
+          message: 'Managers can approve only as staff',
+        });
         expect(prisma.$transaction).not.toHaveBeenCalled();
       });
 
@@ -606,9 +609,10 @@ describe('ProfilesService', () => {
             roleId: 2,
             cornerId: 'corner-a',
           }),
-        ).rejects.toThrow(
-          new BadRequestException('Owners work across the whole company'),
-        );
+        ).rejects.toMatchObject({
+          name: 'InvalidInputError',
+          message: 'Owners work across the whole company',
+        });
       });
 
       it.each([
@@ -620,11 +624,10 @@ describe('ProfilesService', () => {
             roleId: 4,
             cornerId: cornerId,
           }),
-        ).rejects.toThrow(
-          new ForbiddenException(
-            'Managers can approve only into their own branch',
-          ),
-        );
+        ).rejects.toMatchObject({
+          name: 'NotAllowedError',
+          message: 'Managers can approve only into their own branch',
+        });
         expect(prisma.$transaction).not.toHaveBeenCalled();
       });
 
@@ -634,7 +637,10 @@ describe('ProfilesService', () => {
             roleId: 4,
             cornerId: null,
           }),
-        ).rejects.toThrow(ForbiddenException);
+        ).rejects.toMatchObject({
+          name: 'NotAllowedError',
+          message: 'Managers can approve only into their own branch',
+        });
         expect(prisma.$transaction).not.toHaveBeenCalled();
       });
     });
@@ -651,7 +657,10 @@ describe('ProfilesService', () => {
 
         await expect(
           service.approve(owner, 'member-x', { roleId: 4, cornerId: null }),
-        ).rejects.toThrow(new NotFoundException('Member not found'));
+        ).rejects.toMatchObject({
+          name: 'NotFoundError',
+          message: 'Member not found',
+        });
         expectNothingChanged();
       });
 
@@ -660,9 +669,10 @@ describe('ProfilesService', () => {
 
         await expect(
           service.approve(owner, 'staff-1', { roleId: 4, cornerId: null }),
-        ).rejects.toThrow(
-          new BadRequestException('Member is not pending approval'),
-        );
+        ).rejects.toMatchObject({
+          name: 'InvalidInputError',
+          message: 'Member is not pending approval',
+        });
         expectNothingChanged();
       });
 
@@ -674,7 +684,10 @@ describe('ProfilesService', () => {
 
         await expect(
           service.approve(owner, 'member-1', { roleId: 1, cornerId: null }),
-        ).rejects.toThrow(new BadRequestException('Invalid role for a member'));
+        ).rejects.toMatchObject({
+          name: 'InvalidInputError',
+          message: 'Invalid role for a member',
+        });
         expectNothingChanged();
       });
 
@@ -691,9 +704,10 @@ describe('ProfilesService', () => {
               roleId: 2,
               cornerId: 'corner-a',
             }),
-          ).rejects.toThrow(
-            new BadRequestException('Owners work across the whole company'),
-          );
+          ).rejects.toMatchObject({
+            name: 'InvalidInputError',
+            message: 'Owners work across the whole company',
+          });
           expectNothingChanged();
         },
       );
@@ -707,7 +721,10 @@ describe('ProfilesService', () => {
           roleId: 4,
           cornerId: 'corner-x',
         }),
-      ).rejects.toThrow(new NotFoundException('Branch not found'));
+      ).rejects.toMatchObject({
+        name: 'NotFoundError',
+        message: 'Branch not found',
+      });
       expect(tx.profile.updateMany).not.toHaveBeenCalled();
       expect(tx.profileBranch.createManyAndReturn).not.toHaveBeenCalled();
       expect(history.record).not.toHaveBeenCalled();
@@ -722,9 +739,10 @@ describe('ProfilesService', () => {
           roleId: 4,
           cornerId: 'corner-a',
         }),
-      ).rejects.toThrow(
-        new ConflictException('This member was just changed; reload'),
-      );
+      ).rejects.toMatchObject({
+        name: 'ConflictError',
+        message: 'This member was just changed; reload',
+      });
       expect(tx.profileBranch.createManyAndReturn).not.toHaveBeenCalled();
       expect(history.record).not.toHaveBeenCalled();
       expect(eventEmitter.emit).not.toHaveBeenCalled();
@@ -832,11 +850,10 @@ describe('ProfilesService', () => {
       async (_label, caller) => {
         await expect(
           service.decline(caller, 'requester-1', {}),
-        ).rejects.toThrow(
-          new ForbiddenException(
-            'Only owners and the admin can decline join requests',
-          ),
-        );
+        ).rejects.toMatchObject({
+          name: 'NotAllowedError',
+          message: 'Only owners and the admin can decline join requests',
+        });
         expect(prisma.profile.findFirst).not.toHaveBeenCalled();
       },
     );
@@ -849,9 +866,12 @@ describe('ProfilesService', () => {
         kind === null ? null : requestRow({ companyId: null }),
       );
 
-      await expect(service.decline(owner, 'requester-1', {})).rejects.toThrow(
-        new NotFoundException('Member not found'),
-      );
+      await expect(
+        service.decline(owner, 'requester-1', {}),
+      ).rejects.toMatchObject({
+        name: 'NotFoundError',
+        message: 'Member not found',
+      });
       expect(prisma.$transaction).not.toHaveBeenCalled();
     });
 
@@ -869,18 +889,24 @@ describe('ProfilesService', () => {
     ])('%s → 400, nothing written', async (_label, overrides) => {
       prisma.profile.findFirst.mockResolvedValue(requestRow(overrides));
 
-      await expect(service.decline(owner, 'requester-1', {})).rejects.toThrow(
-        new BadRequestException('Only a join request can be declined'),
-      );
+      await expect(
+        service.decline(owner, 'requester-1', {}),
+      ).rejects.toMatchObject({
+        name: 'InvalidInputError',
+        message: 'Only a join request can be declined',
+      });
       expect(prisma.$transaction).not.toHaveBeenCalled();
     });
 
     it('approved, declined or withdrawn meanwhile (the guarded write counts 0) → 409; no history row, nothing sent', async () => {
       tx.profile.updateMany.mockResolvedValue({ count: 0 });
 
-      await expect(service.decline(owner, 'requester-1', {})).rejects.toThrow(
-        new ConflictException('This member was just changed; reload'),
-      );
+      await expect(
+        service.decline(owner, 'requester-1', {}),
+      ).rejects.toMatchObject({
+        name: 'ConflictError',
+        message: 'This member was just changed; reload',
+      });
       expect(history.record).not.toHaveBeenCalled();
       expect(eventEmitter.emit).not.toHaveBeenCalled();
     });
@@ -1196,9 +1222,10 @@ describe('ProfilesService', () => {
 
         await expect(
           service.changeRole(steppingDownOwner, 'owner-2', { role: 'STAFF' }),
-        ).rejects.toThrow(
-          new ConflictException('A company needs at least one owner'),
-        );
+        ).rejects.toMatchObject({
+          name: 'ConflictError',
+          message: 'A company needs at least one owner',
+        });
         expect(tx.profile.updateMany).not.toHaveBeenCalled();
         expect(history.record).not.toHaveBeenCalled();
         expect(eventEmitter.emit).not.toHaveBeenCalled();
@@ -1304,9 +1331,10 @@ describe('ProfilesService', () => {
             role: 'STAFF',
             cornerId: null,
           }),
-        ).rejects.toThrow(
-          new ConflictException('A company needs at least one owner'),
-        );
+        ).rejects.toMatchObject({
+          name: 'ConflictError',
+          message: 'A company needs at least one owner',
+        });
         expect(tx.profile.updateMany).not.toHaveBeenCalled();
         expect(history.record).not.toHaveBeenCalled();
         expect(eventEmitter.emit).not.toHaveBeenCalled();
@@ -1320,7 +1348,10 @@ describe('ProfilesService', () => {
             role: 'STAFF',
             cornerId: 'corner-x',
           }),
-        ).rejects.toThrow(new NotFoundException('Branch not found'));
+        ).rejects.toMatchObject({
+          name: 'NotFoundError',
+          message: 'Branch not found',
+        });
         expect(tx.profile.updateMany).not.toHaveBeenCalled();
         expect(tx.profileBranch.createManyAndReturn).not.toHaveBeenCalled();
       });
@@ -1342,7 +1373,10 @@ describe('ProfilesService', () => {
           role: 'MANAGER',
           cornerId: null,
         }),
-      ).rejects.toThrow(BadRequestException);
+      ).rejects.toMatchObject({
+        name: 'InvalidInputError',
+        message: 'cornerId is only for demoting an owner',
+      });
       expect(prisma.$transaction).not.toHaveBeenCalled();
     });
 
@@ -1358,9 +1392,10 @@ describe('ProfilesService', () => {
 
         await expect(
           service.changeRole(owner, 'owner-2', { role: 'MANAGER' }),
-        ).rejects.toThrow(
-          new ForbiddenException("Owners cannot change an owner's role"),
-        );
+        ).rejects.toMatchObject({
+          name: 'NotAllowedError',
+          message: "Owners cannot change an owner's role",
+        });
         expectNothingChanged();
       });
 
@@ -1376,9 +1411,10 @@ describe('ProfilesService', () => {
 
           await expect(
             service.changeRole(manager, 'staff-1', { role: 'MANAGER' }),
-          ).rejects.toThrow(
-            new ForbiddenException('Managers can only step down themselves'),
-          );
+          ).rejects.toMatchObject({
+            name: 'NotAllowedError',
+            message: 'Managers can only step down themselves',
+          });
           expectNothingChanged();
         },
       );
@@ -1394,9 +1430,10 @@ describe('ProfilesService', () => {
 
         await expect(
           service.changeRole(manager, 'manager-2', { role: 'STAFF' }),
-        ).rejects.toThrow(
-          new ForbiddenException('Managers can only step down themselves'),
-        );
+        ).rejects.toMatchObject({
+          name: 'NotAllowedError',
+          message: 'Managers can only step down themselves',
+        });
         expectNothingChanged();
       });
 
@@ -1425,7 +1462,10 @@ describe('ProfilesService', () => {
 
         await expect(
           service.changeRole(admin, 'someone', { role: 'STAFF' }),
-        ).rejects.toThrow(new NotFoundException('Member not found'));
+        ).rejects.toMatchObject({
+          name: 'NotFoundError',
+          message: 'Member not found',
+        });
         expectNothingChanged();
       });
 
@@ -1436,9 +1476,10 @@ describe('ProfilesService', () => {
 
         await expect(
           service.changeRole(owner, 'staff-1', { role: 'MANAGER' }),
-        ).rejects.toThrow(
-          new BadRequestException('Only active members can be changed'),
-        );
+        ).rejects.toMatchObject({
+          name: 'InvalidInputError',
+          message: 'Only active members can be changed',
+        });
         expectNothingChanged();
       });
     });
@@ -1448,9 +1489,10 @@ describe('ProfilesService', () => {
 
       await expect(
         service.changeRole(owner, 'staff-1', { role: 'OWNER' }),
-      ).rejects.toThrow(
-        new ConflictException('This member was just changed; reload'),
-      );
+      ).rejects.toMatchObject({
+        name: 'ConflictError',
+        message: 'This member was just changed; reload',
+      });
       expect(tx.profileBranch.updateManyAndReturn).not.toHaveBeenCalled();
       expect(tx.profileBranch.findMany).not.toHaveBeenCalled();
       expect(history.record).not.toHaveBeenCalled();
@@ -1527,9 +1569,10 @@ describe('ProfilesService', () => {
     });
 
     it('400 when the admin does not say which company', async () => {
-      await expect(service.list(admin, {})).rejects.toThrow(
-        BadRequestException,
-      );
+      await expect(service.list(admin, {})).rejects.toMatchObject({
+        name: 'InvalidInputError',
+        message: 'companyId is required',
+      });
       expect(prisma.profile.findMany).not.toHaveBeenCalled();
     });
 
@@ -1850,7 +1893,10 @@ describe('ProfilesService', () => {
 
       await expect(
         service.listHistory(owner, 'staff-1', QUERY),
-      ).rejects.toThrow(NotFoundException);
+      ).rejects.toMatchObject({
+        name: 'NotFoundError',
+        message: 'Member not found',
+      });
       expect(history.page).not.toHaveBeenCalled();
     });
 
@@ -1931,9 +1977,10 @@ describe('ProfilesService', () => {
 
         await expect(
           service.listHistory(manager, 'staff-1', QUERY),
-        ).rejects.toThrow(
-          new ForbiddenException("You cannot read this member's history"),
-        );
+        ).rejects.toMatchObject({
+          name: 'NotAllowedError',
+          message: "You cannot read this member's history",
+        });
         expect(history.page).not.toHaveBeenCalled();
       },
     );
@@ -1944,7 +1991,10 @@ describe('ProfilesService', () => {
 
       await expect(
         service.listHistory(managerWithoutBranch, 'staff-1', QUERY),
-      ).rejects.toThrow(ForbiddenException);
+      ).rejects.toMatchObject({
+        name: 'NotAllowedError',
+        message: "You cannot read this member's history",
+      });
       expect(history.page).not.toHaveBeenCalled();
     });
 
@@ -1953,7 +2003,10 @@ describe('ProfilesService', () => {
 
       await expect(
         service.listHistory(staffCaller, 'staff-1', QUERY),
-      ).rejects.toThrow(ForbiddenException);
+      ).rejects.toMatchObject({
+        name: 'NotAllowedError',
+        message: "You cannot read this member's history",
+      });
       expect(history.page).not.toHaveBeenCalled();
     });
 

@@ -1,8 +1,3 @@
-import {
-  BadRequestException,
-  ForbiddenException,
-  NotFoundException,
-} from '@nestjs/common';
 import { OwnershipService } from './ownership.service';
 import { AuthProfile } from '../auth/types/auth-profile';
 import { ProfileStatus } from '../generated/prisma/enums';
@@ -53,23 +48,12 @@ describe('OwnershipService', () => {
     it('throws 403 for a non-admin caller with no company', () => {
       expect(() =>
         service.scopeToCompany({ ...member, companyId: null }),
-      ).toThrow(ForbiddenException);
-    });
-  });
-
-  describe('assertOwns', () => {
-    it('passes when the resource is in the caller company', () => {
-      expect(() => service.assertOwns(member, 'company-1')).not.toThrow();
-    });
-
-    it('throws 404 for a cross-tenant resource', () => {
-      expect(() => service.assertOwns(member, 'company-2')).toThrow(
-        NotFoundException,
+      ).toThrow(
+        expect.objectContaining({
+          name: 'NotAllowedError',
+          message: 'User must have a company',
+        }) as Error,
       );
-    });
-
-    it('lets ADMIN access any company', () => {
-      expect(() => service.assertOwns(admin, 'company-2')).not.toThrow();
     });
   });
 
@@ -86,7 +70,10 @@ describe('OwnershipService', () => {
 
     it('throws 400 when ADMIN supplies no company', () => {
       expect(() => service.resolveTargetCompany(admin)).toThrow(
-        BadRequestException,
+        expect.objectContaining({
+          name: 'InvalidInputError',
+          message: 'companyId is required',
+        }) as Error,
       );
     });
   });

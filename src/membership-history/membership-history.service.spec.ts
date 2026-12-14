@@ -1,4 +1,3 @@
-import { BadRequestException } from '@nestjs/common';
 import { MembershipHistoryService } from './membership-history.service';
 import type { MembershipChangeInput } from './membership-change';
 import { MembershipChangeReason } from '../generated/prisma/enums';
@@ -203,7 +202,10 @@ describe('MembershipHistoryService', () => {
 
       await expect(
         service.page(WHERE, { limit: 3, cursor: 'change-from-elsewhere' }),
-      ).rejects.toThrow(BadRequestException);
+      ).rejects.toMatchObject({
+        name: 'InvalidInputError',
+        message: 'This cursor is not from this history',
+      });
       expect(prisma.membershipChange.findMany).not.toHaveBeenCalled();
     });
 

@@ -1,4 +1,4 @@
-import { BadRequestException } from '@nestjs/common';
+import { InvalidInputError } from '../common/errors/domain-errors';
 import { MyProfileService } from './my-profile.service';
 import {
   EmailVerificationPurpose,
@@ -99,12 +99,15 @@ describe('MyProfileService', () => {
 
     it('a bad, used or expired proof → the email-verification 400, and nothing is written', async () => {
       emailVerification.consume.mockRejectedValue(
-        new BadRequestException('Invalid or expired email verification'),
+        new InvalidInputError('Invalid or expired email verification'),
       );
 
-      await expect(service.setMyContactEmail(caller, dto)).rejects.toThrow(
-        new BadRequestException('Invalid or expired email verification'),
-      );
+      await expect(
+        service.setMyContactEmail(caller, dto),
+      ).rejects.toMatchObject({
+        name: 'InvalidInputError',
+        message: 'Invalid or expired email verification',
+      });
       expect(transaction.profile.update).not.toHaveBeenCalled();
     });
 

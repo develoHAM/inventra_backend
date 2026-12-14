@@ -1,14 +1,6 @@
-import {
-  BadRequestException,
-  ConflictException,
-  ForbiddenException,
-  HttpException,
-  HttpStatus,
-  Logger,
-  NotFoundException,
-  UnauthorizedException,
-} from '@nestjs/common';
+import { Logger } from '@nestjs/common';
 import { EventEmitter2 } from '@nestjs/event-emitter';
+import { ConflictError } from '../common/errors/domain-errors';
 import { LeavingService } from './leaving.service';
 import type { LeaveOutcome } from './leaving.service';
 import { PrismaService } from '../prisma/prisma.service';
@@ -503,9 +495,10 @@ describe('LeavingService', () => {
           actorProfileId: 'park',
           reason: 'LEFT_COMPANY',
         }),
-      ).rejects.toThrow(
-        new ConflictException('This member was just changed; reload'),
-      );
+      ).rejects.toMatchObject({
+        name: 'ConflictError',
+        message: 'This member was just changed; reload',
+      });
       expect(history.record).not.toHaveBeenCalled();
     });
 
@@ -529,9 +522,10 @@ describe('LeavingService', () => {
           actorProfileId: 'park',
           reason: 'LEFT_COMPANY',
         }),
-      ).rejects.toThrow(
-        new ConflictException('This member was just changed; reload'),
-      );
+      ).rejects.toMatchObject({
+        name: 'ConflictError',
+        message: 'This member was just changed; reload',
+      });
       expect(tx.profile.updateMany).not.toHaveBeenCalled();
     });
 
@@ -544,9 +538,10 @@ describe('LeavingService', () => {
           reason: 'LEFT_COMPANY',
           ownerSuccessorProfileId: 'kim',
         }),
-      ).rejects.toThrow(
-        new BadRequestException('No owner successor is needed'),
-      );
+      ).rejects.toMatchObject({
+        name: 'InvalidInputError',
+        message: 'No owner successor is needed',
+      });
       expect(tx.profile.updateMany).not.toHaveBeenCalled();
     });
   });
@@ -625,9 +620,10 @@ describe('LeavingService', () => {
             reason: 'LEFT_COMPANY',
             ownerSuccessorProfileId: 'lee',
           }),
-        ).rejects.toThrow(
-          new BadRequestException('No owner successor is needed'),
-        );
+        ).rejects.toMatchObject({
+          name: 'InvalidInputError',
+          message: 'No owner successor is needed',
+        });
         expect(tx.profile.updateMany).not.toHaveBeenCalled();
       });
 
@@ -671,9 +667,10 @@ describe('LeavingService', () => {
             actorProfileId: 'admin-1',
             reason: 'REMOVED',
           }),
-        ).rejects.toThrow(
-          new ConflictException('A company needs at least one owner'),
-        );
+        ).rejects.toMatchObject({
+          name: 'ConflictError',
+          message: 'A company needs at least one owner',
+        });
         expect(timeline).toEqual([
           'lock company',
           'read leaver',
@@ -871,9 +868,10 @@ describe('LeavingService', () => {
             reason: 'LEFT_COMPANY',
             ownerSuccessorProfileId: 'kim',
           }),
-        ).rejects.toThrow(
-          new ConflictException('This member was just changed; reload'),
-        );
+        ).rejects.toMatchObject({
+          name: 'ConflictError',
+          message: 'This member was just changed; reload',
+        });
         expect(tx.profile.updateMany).toHaveBeenCalledTimes(1); // the leaver is never written
         expect(history.record).not.toHaveBeenCalled();
       });
@@ -893,9 +891,10 @@ describe('LeavingService', () => {
             reason: 'LEFT_COMPANY',
             ownerSuccessorProfileId: successorId,
           }),
-        ).rejects.toThrow(
-          new BadRequestException('This person cannot take over as owner'),
-        );
+        ).rejects.toMatchObject({
+          name: 'InvalidInputError',
+          message: 'This person cannot take over as owner',
+        });
         expect(tx.profile.updateMany).not.toHaveBeenCalled();
         expect(history.record).not.toHaveBeenCalled();
       });
@@ -924,12 +923,10 @@ describe('LeavingService', () => {
         .then(() => null)
         .catch((error: unknown) => error);
 
-      expect(refusal).toBeInstanceOf(HttpException);
-      expect((refusal as HttpException).getStatus()).toBe(HttpStatus.FORBIDDEN);
-      expect((refusal as HttpException).getResponse()).toEqual({
-        statusCode: HttpStatus.FORBIDDEN,
+      expect(refusal).toMatchObject({
+        name: 'CooldownActiveError',
         message: `Leaving as the last owner is locked until ${windowAhead.toISOString()}: the account's password or phone number changed recently`,
-        cooldownUntil: windowAhead.toISOString(),
+        cooldownUntil: windowAhead,
       });
       expect(timeline).toEqual(['lock company', 'read leaver', 'count owners']);
       expect(tx.profile.findMany).not.toHaveBeenCalled();
@@ -948,7 +945,11 @@ describe('LeavingService', () => {
           expectedStatus: ProfileStatus.ACTIVE,
           cooldownUntil: windowAhead,
         }),
-      ).rejects.toBeInstanceOf(HttpException);
+      ).rejects.toMatchObject({
+        name: 'CooldownActiveError',
+        message: `Leaving as the last owner is locked until ${windowAhead.toISOString()}: the account's password or phone number changed recently`,
+        cooldownUntil: windowAhead,
+      });
       expect(tx.role.findUniqueOrThrow).not.toHaveBeenCalled();
       expect(tx.profile.updateMany).not.toHaveBeenCalled();
     });
@@ -1325,9 +1326,10 @@ describe('LeavingService', () => {
           reason: 'LEFT_COMPANY',
           expectedStatus: ProfileStatus.PENDING_APPROVAL,
         }),
-      ).rejects.toThrow(
-        new ConflictException('This member was just changed; reload'),
-      );
+      ).rejects.toMatchObject({
+        name: 'ConflictError',
+        message: 'This member was just changed; reload',
+      });
       expect(timeline).toEqual(['lock company', 'read leaver']);
       expect(history.record).not.toHaveBeenCalled();
     });
@@ -1349,9 +1351,10 @@ describe('LeavingService', () => {
           reason: 'LEFT_COMPANY',
           expectedStatus: ProfileStatus.PENDING_APPROVAL,
         }),
-      ).rejects.toThrow(
-        new ConflictException('This member was just changed; reload'),
-      );
+      ).rejects.toMatchObject({
+        name: 'ConflictError',
+        message: 'This member was just changed; reload',
+      });
       expect(tx.profile.updateMany).not.toHaveBeenCalled();
     });
 
@@ -1464,9 +1467,10 @@ describe('LeavingService', () => {
         .spyOn(service, 'leaveInTransaction')
         .mockResolvedValue(OUTCOME);
 
-      await expect(service.leave(ownerCaller, {})).rejects.toBeInstanceOf(
-        UnauthorizedException,
-      );
+      await expect(service.leave(ownerCaller, {})).rejects.toMatchObject({
+        name: 'UnauthenticatedError',
+        message: '',
+      });
       expect(procedure).not.toHaveBeenCalled();
       expect(eventEmitter.emit).not.toHaveBeenCalled();
     });
@@ -1477,11 +1481,11 @@ describe('LeavingService', () => {
         status: ProfileStatus.PENDING_APPROVAL,
       };
 
-      await expect(service.leave(waiting, {})).rejects.toThrow(
-        new BadRequestException(
+      await expect(service.leave(waiting, {})).rejects.toMatchObject({
+        name: 'InvalidInputError',
+        message:
           'To withdraw a waiting request, use POST /profiles/me/withdraw',
-        ),
-      );
+      });
       expect(prisma.$transaction).not.toHaveBeenCalled();
     });
 
@@ -1502,19 +1506,21 @@ describe('LeavingService', () => {
       jest
         .spyOn(service, 'leaveInTransaction')
         .mockRejectedValue(
-          new ConflictException('This member was just changed; reload'),
+          new ConflictError('This member was just changed; reload'),
         );
 
-      await expect(service.leave(staffCaller, {})).rejects.toThrow(
-        ConflictException,
-      );
+      await expect(service.leave(staffCaller, {})).rejects.toMatchObject({
+        name: 'ConflictError',
+        message: 'This member was just changed; reload',
+      });
       expect(eventEmitter.emit).not.toHaveBeenCalled();
     });
 
     it('the platform admin has no company to leave (403)', async () => {
-      await expect(service.leave(adminCaller, {})).rejects.toThrow(
-        new ForbiddenException('The platform admin has no company to leave'),
-      );
+      await expect(service.leave(adminCaller, {})).rejects.toMatchObject({
+        name: 'NotAllowedError',
+        message: 'The platform admin has no company to leave',
+      });
       expect(prisma.$transaction).not.toHaveBeenCalled();
     });
   });
@@ -1576,12 +1582,13 @@ describe('LeavingService', () => {
       jest
         .spyOn(service, 'leaveInTransaction')
         .mockRejectedValue(
-          new ConflictException('This member was just changed; reload'),
+          new ConflictError('This member was just changed; reload'),
         );
 
-      await expect(service.withdraw(waitingFounder)).rejects.toThrow(
-        new ConflictException('This member was just changed; reload'),
-      );
+      await expect(service.withdraw(waitingFounder)).rejects.toMatchObject({
+        name: 'ConflictError',
+        message: 'This member was just changed; reload',
+      });
       expect(eventEmitter.emit).not.toHaveBeenCalled();
       expect(storage.deleteObject).not.toHaveBeenCalled();
     });
@@ -1599,9 +1606,10 @@ describe('LeavingService', () => {
     });
 
     it('the platform admin has no request to withdraw (403)', async () => {
-      await expect(service.withdraw(adminCaller)).rejects.toThrow(
-        new ForbiddenException('The platform admin has no request to withdraw'),
-      );
+      await expect(service.withdraw(adminCaller)).rejects.toMatchObject({
+        name: 'NotAllowedError',
+        message: 'The platform admin has no request to withdraw',
+      });
       expect(prisma.$transaction).not.toHaveBeenCalled();
     });
   });
@@ -1716,16 +1724,20 @@ describe('LeavingService', () => {
     });
 
     it('only owners and the admin: a personal grant gets a manager past the guard, not past this (403)', async () => {
-      await expect(service.remove(managerCaller, 'park')).rejects.toThrow(
-        new ForbiddenException('Only owners and the admin can remove members'),
+      await expect(service.remove(managerCaller, 'park')).rejects.toMatchObject(
+        {
+          name: 'NotAllowedError',
+          message: 'Only owners and the admin can remove members',
+        },
       );
       expect(prisma.profile.findFirst).not.toHaveBeenCalled();
     });
 
     it('removing yourself is leaving, not removal (400)', async () => {
-      await expect(service.remove(ownerCaller, 'jisoo')).rejects.toThrow(
-        new BadRequestException('To leave, use POST /profiles/me/leave'),
-      );
+      await expect(service.remove(ownerCaller, 'jisoo')).rejects.toMatchObject({
+        name: 'InvalidInputError',
+        message: 'To leave, use POST /profiles/me/leave',
+      });
       expect(prisma.profile.findFirst).not.toHaveBeenCalled();
     });
 
@@ -1738,9 +1750,10 @@ describe('LeavingService', () => {
     ])('404 for %s', async (_label, row) => {
       prisma.profile.findFirst.mockResolvedValue(row);
 
-      await expect(service.remove(ownerCaller, 'lee')).rejects.toThrow(
-        new NotFoundException('Member not found'),
-      );
+      await expect(service.remove(ownerCaller, 'lee')).rejects.toMatchObject({
+        name: 'NotFoundError',
+        message: 'Member not found',
+      });
       expect(prisma.$transaction).not.toHaveBeenCalled();
     });
 
@@ -1750,9 +1763,10 @@ describe('LeavingService', () => {
         role: { code: 'OWNER' },
       });
 
-      await expect(service.remove(ownerCaller, 'lee')).rejects.toThrow(
-        new ForbiddenException('Owners cannot remove an owner'),
-      );
+      await expect(service.remove(ownerCaller, 'lee')).rejects.toMatchObject({
+        name: 'NotAllowedError',
+        message: 'Owners cannot remove an owner',
+      });
       expect(prisma.$transaction).not.toHaveBeenCalled();
     });
 
@@ -1777,9 +1791,10 @@ describe('LeavingService', () => {
           role: role,
         });
 
-        await expect(service.remove(ownerCaller, 'lee')).rejects.toThrow(
-          new BadRequestException('Only active members can be removed'),
-        );
+        await expect(service.remove(ownerCaller, 'lee')).rejects.toMatchObject({
+          name: 'InvalidInputError',
+          message: 'Only active members can be removed',
+        });
         expect(prisma.$transaction).not.toHaveBeenCalled();
       },
     );
@@ -1789,12 +1804,13 @@ describe('LeavingService', () => {
       jest
         .spyOn(service, 'leaveInTransaction')
         .mockRejectedValue(
-          new ConflictException('A company needs at least one owner'),
+          new ConflictError('A company needs at least one owner'),
         );
 
-      await expect(service.remove(adminCaller, 'lee')).rejects.toThrow(
-        new ConflictException('A company needs at least one owner'),
-      );
+      await expect(service.remove(adminCaller, 'lee')).rejects.toMatchObject({
+        name: 'ConflictError',
+        message: 'A company needs at least one owner',
+      });
       expect(eventEmitter.emit).not.toHaveBeenCalled();
     });
   });
@@ -1881,9 +1897,10 @@ describe('LeavingService', () => {
     });
 
     it('the platform admin has no company to leave (403)', async () => {
-      await expect(service.preview(adminCaller)).rejects.toThrow(
-        new ForbiddenException('The platform admin has no company to leave'),
-      );
+      await expect(service.preview(adminCaller)).rejects.toMatchObject({
+        name: 'NotAllowedError',
+        message: 'The platform admin has no company to leave',
+      });
     });
   });
 });

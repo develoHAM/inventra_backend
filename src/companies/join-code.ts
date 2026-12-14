@@ -1,4 +1,3 @@
-import { InternalServerErrorException } from '@nestjs/common';
 import { randomInt } from 'node:crypto';
 import { Prisma } from '../generated/prisma/client';
 
@@ -30,9 +29,7 @@ export async function generateUniqueJoinCode(
       return joinCode;
     }
   }
-  throw new InternalServerErrorException(
-    'Could not generate a unique join code',
-  );
+  throw new Error('Could not generate a unique join code');
 }
 
 /**

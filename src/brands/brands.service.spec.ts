@@ -85,7 +85,10 @@ describe('BrandsService', () => {
   it('rejects ADMIN create without a companyId (400)', async () => {
     await expect(
       service.create(admin, { name: 'Acme' } as any),
-    ).rejects.toThrow(BadRequestException);
+    ).rejects.toMatchObject({
+      name: 'InvalidInputError',
+      message: 'companyId is required',
+    });
     expect(prisma.brand.create).not.toHaveBeenCalled();
   });
 

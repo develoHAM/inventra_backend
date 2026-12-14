@@ -1,9 +1,3 @@
-import {
-  BadRequestException,
-  ConflictException,
-  ForbiddenException,
-  NotFoundException,
-} from '@nestjs/common';
 import { EventEmitter2 } from '@nestjs/event-emitter';
 import { ProfileBranchesService } from './profile-branches.service';
 import { ProfilesService } from './profiles.service';
@@ -226,7 +220,10 @@ describe('ProfileBranchesService', () => {
 
       await expect(
         service.add(owner, 'staff-1', { cornerId: 'corner-a' }),
-      ).rejects.toThrow(new ConflictException('Already in this branch'));
+      ).rejects.toMatchObject({
+        name: 'ConflictError',
+        message: 'Already in this branch',
+      });
       expect(history.record).not.toHaveBeenCalled();
       expect(eventEmitter.emit).not.toHaveBeenCalled();
     });
@@ -236,7 +233,10 @@ describe('ProfileBranchesService', () => {
 
       await expect(
         service.add(owner, 'staff-1', { cornerId: 'corner-x' }),
-      ).rejects.toThrow(new NotFoundException('Branch not found'));
+      ).rejects.toMatchObject({
+        name: 'NotFoundError',
+        message: 'Branch not found',
+      });
       expect(tx.profile.updateMany).not.toHaveBeenCalled();
       expect(tx.profileBranch.createManyAndReturn).not.toHaveBeenCalled();
       expect(eventEmitter.emit).not.toHaveBeenCalled();
@@ -247,9 +247,10 @@ describe('ProfileBranchesService', () => {
 
       await expect(
         service.add(owner, 'staff-1', { cornerId: 'corner-b' }),
-      ).rejects.toThrow(
-        new ConflictException('This member was just changed; reload'),
-      );
+      ).rejects.toMatchObject({
+        name: 'ConflictError',
+        message: 'This member was just changed; reload',
+      });
       expect(tx.profileBranch.createManyAndReturn).not.toHaveBeenCalled();
       expect(eventEmitter.emit).not.toHaveBeenCalled();
     });
@@ -265,7 +266,10 @@ describe('ProfileBranchesService', () => {
 
         await expect(
           service.add(owner, 'staff-1', { cornerId: 'corner-b' }),
-        ).rejects.toThrow(new NotFoundException('Member not found'));
+        ).rejects.toMatchObject({
+          name: 'NotFoundError',
+          message: 'Member not found',
+        });
         expectNothingChanged();
       });
 
@@ -276,9 +280,10 @@ describe('ProfileBranchesService', () => {
 
         await expect(
           service.add(owner, 'staff-1', { cornerId: 'corner-b' }),
-        ).rejects.toThrow(
-          new BadRequestException('Only active members can be changed'),
-        );
+        ).rejects.toMatchObject({
+          name: 'InvalidInputError',
+          message: 'Only active members can be changed',
+        });
         expectNothingChanged();
       });
 
@@ -289,9 +294,10 @@ describe('ProfileBranchesService', () => {
 
         await expect(
           service.add(owner, 'owner-2', { cornerId: 'corner-b' }),
-        ).rejects.toThrow(
-          new BadRequestException('Owners work across the whole company'),
-        );
+        ).rejects.toMatchObject({
+          name: 'InvalidInputError',
+          message: 'Owners work across the whole company',
+        });
         expectNothingChanged();
       });
 
@@ -303,11 +309,10 @@ describe('ProfileBranchesService', () => {
         async (_label, caller) => {
           await expect(
             service.add(caller, 'staff-1', { cornerId: 'corner-a' }),
-          ).rejects.toThrow(
-            new ForbiddenException(
-              'Only an owner can change branch assignments',
-            ),
-          );
+          ).rejects.toMatchObject({
+            name: 'NotAllowedError',
+            message: 'Only an owner can change branch assignments',
+          });
           expect(profiles.findMember).not.toHaveBeenCalled();
           expectNothingChanged();
         },
@@ -423,7 +428,10 @@ describe('ProfileBranchesService', () => {
 
       await expect(
         service.remove(owner, 'staff-1', 'corner-b'),
-      ).rejects.toThrow(new NotFoundException('Not in this branch'));
+      ).rejects.toMatchObject({
+        name: 'NotFoundError',
+        message: 'Not in this branch',
+      });
       expect(history.record).not.toHaveBeenCalled();
       expect(eventEmitter.emit).not.toHaveBeenCalled();
     });
@@ -433,9 +441,10 @@ describe('ProfileBranchesService', () => {
 
       await expect(
         service.remove(owner, 'staff-1', 'corner-a'),
-      ).rejects.toThrow(
-        new ConflictException('This member was just changed; reload'),
-      );
+      ).rejects.toMatchObject({
+        name: 'ConflictError',
+        message: 'This member was just changed; reload',
+      });
       expect(tx.profileBranch.updateManyAndReturn).not.toHaveBeenCalled();
       expect(eventEmitter.emit).not.toHaveBeenCalled();
     });
@@ -445,7 +454,10 @@ describe('ProfileBranchesService', () => {
 
       await expect(
         service.remove(owner, 'staff-1', 'corner-a'),
-      ).rejects.toThrow(new NotFoundException('Member not found'));
+      ).rejects.toMatchObject({
+        name: 'NotFoundError',
+        message: 'Member not found',
+      });
       expect(prisma.$transaction).not.toHaveBeenCalled();
     });
 
@@ -455,7 +467,10 @@ describe('ProfileBranchesService', () => {
     ])('403 for %s caller', async (_label, caller) => {
       await expect(
         service.remove(caller, 'staff-1', 'corner-a'),
-      ).rejects.toThrow(ForbiddenException);
+      ).rejects.toMatchObject({
+        name: 'NotAllowedError',
+        message: 'Only an owner can change branch assignments',
+      });
       expect(profiles.findMember).not.toHaveBeenCalled();
       expect(prisma.$transaction).not.toHaveBeenCalled();
     });

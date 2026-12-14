@@ -1,8 +1,8 @@
+import { Injectable } from '@nestjs/common';
 import {
-  BadRequestException,
-  Injectable,
-  NotFoundException,
-} from '@nestjs/common';
+  InvalidInputError,
+  NotFoundError,
+} from '../common/errors/domain-errors';
 import { AuthProfile } from '../auth/types/auth-profile';
 import { PrismaService } from '../prisma/prisma.service';
 import { StorageService } from '../storage/storage.service';
@@ -47,7 +47,7 @@ export class ProfilePhotosService {
       where: { id: caller.id, deletedAt: null },
     });
     if (!profile) {
-      throw new NotFoundException('User not found');
+      throw new NotFoundError('User not found');
     }
     return profile;
   }
@@ -76,10 +76,10 @@ export class ProfilePhotosService {
   async confirmAvatar(caller: AuthProfile, dto: ConfirmUploadDto) {
     const profile = await this.findSelf(caller);
     if (!dto.key.startsWith(`profiles/${caller.id}/`)) {
-      throw new BadRequestException('Key does not belong to you');
+      throw new InvalidInputError('Key does not belong to you');
     }
     if (!(await this.storage.objectExists(dto.key))) {
-      throw new BadRequestException('Uploaded object not found');
+      throw new InvalidInputError('Uploaded object not found');
     }
     if (profile.profileImageUrl) {
       await this.storage.deleteObject(profile.profileImageUrl);

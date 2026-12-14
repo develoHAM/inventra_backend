@@ -1,11 +1,11 @@
-import {
-  BadRequestException,
-  ConflictException,
-  ForbiddenException,
-  Injectable,
-  NotFoundException,
-} from '@nestjs/common';
+import { Injectable } from '@nestjs/common';
 import { EventEmitter2 } from '@nestjs/event-emitter';
+import {
+  ConflictError,
+  InvalidInputError,
+  NotAllowedError,
+  NotFoundError,
+} from '../common/errors/domain-errors';
 import { PrismaService } from '../prisma/prisma.service';
 import { Prisma } from '../generated/prisma/client';
 import { CornersService } from '../corners/corners.service';
@@ -43,10 +43,10 @@ export class ProfileBranchesService {
     this.assertCanAssign(caller);
     const target = await this.findTarget(caller, profileId);
     if (target.status !== ProfileStatus.ACTIVE) {
-      throw new BadRequestException('Only active members can be changed');
+      throw new InvalidInputError('Only active members can be changed');
     }
     if (target.roleCode === 'OWNER') {
-      throw new BadRequestException('Owners work across the whole company');
+      throw new InvalidInputError('Owners work across the whole company');
     }
 
     await this.prisma.$transaction(async (transaction) => {
@@ -58,7 +58,7 @@ export class ProfileBranchesService {
         target.companyId,
       );
       if (!isLive) {
-        throw new NotFoundException('Branch not found');
+        throw new NotFoundError('Branch not found');
       }
       await this.lockMember(transaction, target);
 
@@ -71,7 +71,7 @@ export class ProfileBranchesService {
         select: { id: true },
       });
       if (started.length === 0) {
-        throw new ConflictException('Already in this branch');
+        throw new ConflictError('Already in this branch');
       }
 
       await this.history.record(transaction, [
@@ -122,7 +122,7 @@ export class ProfileBranchesService {
         select: { id: true },
       });
       if (ended.length === 0) {
-        throw new NotFoundException('Not in this branch');
+        throw new NotFoundError('Not in this branch');
       }
 
       await this.history.record(transaction, [
@@ -156,9 +156,7 @@ export class ProfileBranchesService {
    */
   private assertCanAssign(caller: AuthProfile): void {
     if (caller.roleCode !== 'ADMIN' && caller.roleCode !== 'OWNER') {
-      throw new ForbiddenException(
-        'Only an owner can change branch assignments',
-      );
+      throw new NotAllowedError('Only an owner can change branch assignments');
     }
   }
 
@@ -168,7 +166,7 @@ export class ProfileBranchesService {
   ): Promise<MemberRow> {
     const target = await this.profiles.findMember(caller, profileId);
     if (!target) {
-      throw new NotFoundException('Member not found');
+      throw new NotFoundError('Member not found');
     }
     return target;
   }
@@ -194,7 +192,7 @@ export class ProfileBranchesService {
       data: { updatedAt: new Date() },
     });
     if (locked.count === 0) {
-      throw new ConflictException('This member was just changed; reload');
+      throw new ConflictError('This member was just changed; reload');
     }
   }
 }

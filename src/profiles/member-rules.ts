@@ -1,4 +1,7 @@
-import { BadRequestException, ForbiddenException } from '@nestjs/common';
+import {
+  InvalidInputError,
+  NotAllowedError,
+} from '../common/errors/domain-errors';
 
 /** The roles a company member can have (the platform ADMIN is not one). */
 export const MEMBER_ROLES = ['OWNER', 'MANAGER', 'STAFF'] as const;
@@ -33,7 +36,7 @@ const DEMOTE_OWNER: RoleChangeDecision = {
 
 /**
  * The role-change rulebook ("Who may do what" in the piece-3 spec): no
- * database, no side effects. Throws 400/403 when the change isn't allowed;
+ * database, no side effects. Throws when the change isn't allowed;
  * otherwise says what to do. The checks run top to bottom and the first
  * match wins, so their order is part of the rules.
  */
@@ -51,7 +54,7 @@ export function decideRoleChange(input: {
   //    being demoted (it's where they land). Checked before who is asking,
   //    so a malformed request gets the same 400 from anyone.
   if (input.cornerIdSent && !isOwnerDemotion) {
-    throw new BadRequestException('cornerId is only for demoting an owner');
+    throw new InvalidInputError('cornerId is only for demoting an owner');
   }
 
   // 2. Nothing to change.
@@ -75,7 +78,7 @@ export function decideRoleChange(input: {
   if (input.callerRole === 'OWNER') {
     if (input.targetRole === 'OWNER') {
       if (!input.isSelf) {
-        throw new ForbiddenException("Owners cannot change an owner's role");
+        throw new NotAllowedError("Owners cannot change an owner's role");
       }
       return DEMOTE_OWNER;
     }
@@ -95,11 +98,11 @@ export function decideRoleChange(input: {
     if (isSteppingDown) {
       return KEEP_BRANCH;
     }
-    throw new ForbiddenException('Managers can only step down themselves');
+    throw new NotAllowedError('Managers can only step down themselves');
   }
 
   // 6. Staff, or anyone else.
-  throw new ForbiddenException('You cannot change member roles');
+  throw new NotAllowedError('You cannot change member roles');
 }
 
 /**

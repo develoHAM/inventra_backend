@@ -1,10 +1,4 @@
-import {
-  BadRequestException,
-  ConflictException,
-  ForbiddenException,
-  Logger,
-  NotFoundException,
-} from '@nestjs/common';
+import { Logger } from '@nestjs/common';
 import { CompaniesService } from './companies.service';
 import { AuthProfile } from '../auth/types/auth-profile';
 import {
@@ -147,18 +141,20 @@ describe('CompaniesService', () => {
     });
 
     it('refuses a caller with no company (403) without querying', async () => {
-      await expect(service.getJoinCode(admin)).rejects.toThrow(
-        new ForbiddenException('You do not belong to a company'),
-      );
+      await expect(service.getJoinCode(admin)).rejects.toMatchObject({
+        name: 'NotAllowedError',
+        message: 'You do not belong to a company',
+      });
       expect(prisma.company.findFirst).not.toHaveBeenCalled();
     });
 
     it('404s when the company is gone (deleted)', async () => {
       prisma.company.findFirst.mockResolvedValue(null);
 
-      await expect(service.getJoinCode(owner)).rejects.toThrow(
-        new NotFoundException('Company not found'),
-      );
+      await expect(service.getJoinCode(owner)).rejects.toMatchObject({
+        name: 'NotFoundError',
+        message: 'Company not found',
+      });
     });
   });
 
@@ -186,18 +182,20 @@ describe('CompaniesService', () => {
     });
 
     it('refuses a caller with no company (403) without writing', async () => {
-      await expect(service.rotateJoinCode(admin)).rejects.toThrow(
-        new ForbiddenException('You do not belong to a company'),
-      );
+      await expect(service.rotateJoinCode(admin)).rejects.toMatchObject({
+        name: 'NotAllowedError',
+        message: 'You do not belong to a company',
+      });
       expect(prisma.company.updateMany).not.toHaveBeenCalled();
     });
 
     it('404s when no row was updated (company deleted)', async () => {
       prisma.company.updateMany.mockResolvedValue({ count: 0 });
 
-      await expect(service.rotateJoinCode(owner)).rejects.toThrow(
-        new NotFoundException('Company not found'),
-      );
+      await expect(service.rotateJoinCode(owner)).rejects.toMatchObject({
+        name: 'NotFoundError',
+        message: 'Company not found',
+      });
     });
   });
 
@@ -215,18 +213,24 @@ describe('CompaniesService', () => {
     });
 
     it('only the platform admin reviews companies: an owner → 403 before any query, even holding companies.approve', async () => {
-      await expect(service.approveCompany(owner, 'company-9')).rejects.toThrow(
-        new ForbiddenException('Only the platform admin can review companies'),
-      );
+      await expect(
+        service.approveCompany(owner, 'company-9'),
+      ).rejects.toMatchObject({
+        name: 'NotAllowedError',
+        message: 'Only the platform admin can review companies',
+      });
       expect(prisma.company.findUnique).not.toHaveBeenCalled();
     });
 
     it('no such company → 404, nothing written', async () => {
       prisma.company.findUnique.mockResolvedValue(null);
 
-      await expect(service.approveCompany(admin, 'company-9')).rejects.toThrow(
-        new NotFoundException('Company not found'),
-      );
+      await expect(
+        service.approveCompany(admin, 'company-9'),
+      ).rejects.toMatchObject({
+        name: 'NotFoundError',
+        message: 'Company not found',
+      });
       expect(prisma.$transaction).not.toHaveBeenCalled();
     });
 
@@ -245,9 +249,12 @@ describe('CompaniesService', () => {
         ...state,
       });
 
-      await expect(service.approveCompany(admin, 'company-9')).rejects.toThrow(
-        new BadRequestException('This company is not waiting for approval'),
-      );
+      await expect(
+        service.approveCompany(admin, 'company-9'),
+      ).rejects.toMatchObject({
+        name: 'InvalidInputError',
+        message: 'This company is not waiting for approval',
+      });
       expect(prisma.$transaction).not.toHaveBeenCalled();
     });
 
@@ -289,9 +296,12 @@ describe('CompaniesService', () => {
     it('the company changed in between (the guarded write counts 0) → 409: the owner untouched, nothing announced', async () => {
       tx.company.updateMany.mockResolvedValue({ count: 0 });
 
-      await expect(service.approveCompany(admin, 'company-9')).rejects.toThrow(
-        new ConflictException('This company was just changed; reload'),
-      );
+      await expect(
+        service.approveCompany(admin, 'company-9'),
+      ).rejects.toMatchObject({
+        name: 'ConflictError',
+        message: 'This company was just changed; reload',
+      });
       expect(tx.profile.updateManyAndReturn).not.toHaveBeenCalled();
       expect(eventEmitter.emit).not.toHaveBeenCalled();
     });
@@ -299,9 +309,12 @@ describe('CompaniesService', () => {
     it('no owner is still waiting (they withdrew in between) → 409, nothing announced', async () => {
       tx.profile.updateManyAndReturn.mockResolvedValue([]);
 
-      await expect(service.approveCompany(admin, 'company-9')).rejects.toThrow(
-        new ConflictException('This company was just changed; reload'),
-      );
+      await expect(
+        service.approveCompany(admin, 'company-9'),
+      ).rejects.toMatchObject({
+        name: 'ConflictError',
+        message: 'This company was just changed; reload',
+      });
       expect(eventEmitter.emit).not.toHaveBeenCalled();
     });
   });
@@ -329,9 +342,10 @@ describe('CompaniesService', () => {
     ];
 
     it('only the platform admin: an owner → 403 before any query', async () => {
-      await expect(service.listWaiting(owner)).rejects.toThrow(
-        new ForbiddenException('Only the platform admin can review companies'),
-      );
+      await expect(service.listWaiting(owner)).rejects.toMatchObject({
+        name: 'NotAllowedError',
+        message: 'Only the platform admin can review companies',
+      });
       expect(prisma.company.findMany).not.toHaveBeenCalled();
     });
 
@@ -407,25 +421,34 @@ describe('CompaniesService', () => {
     });
 
     it('only the platform admin: an owner → 403 before any query', async () => {
-      await expect(service.refuse(owner, 'company-9', {})).rejects.toThrow(
-        new ForbiddenException('Only the platform admin can review companies'),
-      );
+      await expect(
+        service.refuse(owner, 'company-9', {}),
+      ).rejects.toMatchObject({
+        name: 'NotAllowedError',
+        message: 'Only the platform admin can review companies',
+      });
       expect(prisma.company.findUnique).not.toHaveBeenCalled();
     });
 
     it('no such company → 404; one no longer waiting → 400; nothing written', async () => {
       prisma.company.findUnique.mockResolvedValueOnce(null);
-      await expect(service.refuse(admin, 'company-9', {})).rejects.toThrow(
-        new NotFoundException('Company not found'),
-      );
+      await expect(
+        service.refuse(admin, 'company-9', {}),
+      ).rejects.toMatchObject({
+        name: 'NotFoundError',
+        message: 'Company not found',
+      });
 
       prisma.company.findUnique.mockResolvedValueOnce({
         ...waitingCompany,
         approvedAt: new Date('2026-11-01T00:00:00.000Z'),
       });
-      await expect(service.refuse(admin, 'company-9', {})).rejects.toThrow(
-        new BadRequestException('This company is not waiting for approval'),
-      );
+      await expect(
+        service.refuse(admin, 'company-9', {}),
+      ).rejects.toMatchObject({
+        name: 'InvalidInputError',
+        message: 'This company is not waiting for approval',
+      });
       expect(prisma.$transaction).not.toHaveBeenCalled();
     });
 
@@ -505,9 +528,12 @@ describe('CompaniesService', () => {
     it('the company changed in between (the guarded write counts 0) → 409: nothing else written, sent or deleted', async () => {
       tx.company.updateMany.mockResolvedValue({ count: 0 });
 
-      await expect(service.refuse(admin, 'company-9', {})).rejects.toThrow(
-        new ConflictException('This company was just changed; reload'),
-      );
+      await expect(
+        service.refuse(admin, 'company-9', {}),
+      ).rejects.toMatchObject({
+        name: 'ConflictError',
+        message: 'This company was just changed; reload',
+      });
       expect(tx.profile.updateManyAndReturn).not.toHaveBeenCalled();
       expect(history.record).not.toHaveBeenCalled();
       expect(eventEmitter.emit).not.toHaveBeenCalled();
@@ -517,9 +543,12 @@ describe('CompaniesService', () => {
     it('no owner is still waiting (they withdrew in between) → 409, nothing sent or deleted', async () => {
       tx.profile.updateManyAndReturn.mockResolvedValue([]);
 
-      await expect(service.refuse(admin, 'company-9', {})).rejects.toThrow(
-        new ConflictException('This company was just changed; reload'),
-      );
+      await expect(
+        service.refuse(admin, 'company-9', {}),
+      ).rejects.toMatchObject({
+        name: 'ConflictError',
+        message: 'This company was just changed; reload',
+      });
       expect(eventEmitter.emit).not.toHaveBeenCalled();
       expect(storage.deleteObject).not.toHaveBeenCalled();
     });
@@ -592,7 +621,10 @@ describe('CompaniesService', () => {
     it("another company is 404 for an owner, not 403: we don't confirm it exists", async () => {
       await expect(
         service.listHistory(owner, 'company-2', QUERY),
-      ).rejects.toThrow(NotFoundException);
+      ).rejects.toMatchObject({
+        name: 'NotFoundError',
+        message: 'Company not found',
+      });
       expect(history.page).not.toHaveBeenCalled();
     });
 
@@ -616,27 +648,42 @@ describe('CompaniesService', () => {
 
       await expect(
         service.listHistory(admin, 'company-9', QUERY),
-      ).rejects.toThrow(NotFoundException);
+      ).rejects.toMatchObject({
+        name: 'NotFoundError',
+        message: 'Company not found',
+      });
       await expect(
         service.listHistory(owner, 'company-1', QUERY),
-      ).rejects.toThrow(NotFoundException);
+      ).rejects.toMatchObject({
+        name: 'NotFoundError',
+        message: 'Company not found',
+      });
       expect(history.page).not.toHaveBeenCalled();
     });
 
     it("managers and staff cannot read their own company's feed (403)", async () => {
       await expect(
         service.listHistory(manager, 'company-1', QUERY),
-      ).rejects.toThrow(ForbiddenException);
+      ).rejects.toMatchObject({
+        name: 'NotAllowedError',
+        message: 'Only owners can read the company history',
+      });
       await expect(
         service.listHistory(staff, 'company-1', QUERY),
-      ).rejects.toThrow(ForbiddenException);
+      ).rejects.toMatchObject({
+        name: 'NotAllowedError',
+        message: 'Only owners can read the company history',
+      });
       expect(history.page).not.toHaveBeenCalled();
     });
 
     it('a manager asking about another company gets 404: the 404 comes before the 403', async () => {
       await expect(
         service.listHistory(manager, 'company-2', QUERY),
-      ).rejects.toThrow(NotFoundException);
+      ).rejects.toMatchObject({
+        name: 'NotFoundError',
+        message: 'Company not found',
+      });
     });
   });
 });

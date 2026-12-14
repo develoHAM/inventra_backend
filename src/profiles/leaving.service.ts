@@ -1,15 +1,13 @@
-import {
-  BadRequestException,
-  ConflictException,
-  ForbiddenException,
-  HttpException,
-  HttpStatus,
-  Injectable,
-  Logger,
-  NotFoundException,
-  UnauthorizedException,
-} from '@nestjs/common';
+import { Injectable, Logger } from '@nestjs/common';
 import { EventEmitter2 } from '@nestjs/event-emitter';
+import {
+  ConflictError,
+  CooldownActiveError,
+  InvalidInputError,
+  NotAllowedError,
+  NotFoundError,
+  UnauthenticatedError,
+} from '../common/errors/domain-errors';
 import { PrismaService } from '../prisma/prisma.service';
 import { Prisma } from '../generated/prisma/client';
 import {
@@ -85,9 +83,7 @@ export class LeavingService {
   /** What leaving would need, without changing anything: a forecast, not a promise. */
   async preview(caller: AuthProfile): Promise<LeavePreview> {
     if (caller.companyId === null) {
-      throw new ForbiddenException(
-        'The platform admin has no company to leave',
-      );
+      throw new NotAllowedError('The platform admin has no company to leave');
     }
     // An owner still waiting for approval: withdrawing (POST
     // /profiles/me/withdraw) closes their company request.
@@ -167,15 +163,13 @@ export class LeavingService {
     dto: LeaveCompanyDto,
   ): Promise<LeaveSummary> {
     if (caller.companyId === null) {
-      throw new ForbiddenException(
-        'The platform admin has no company to leave',
-      );
+      throw new NotAllowedError('The platform admin has no company to leave');
     }
     // Withdrawing has its own endpoint, so neither one ever has to guess what
     // was meant. A status never goes from ACTIVE back to waiting, so this is
     // the app calling the wrong one, not a race.
     if (caller.status === ProfileStatus.PENDING_APPROVAL) {
-      throw new BadRequestException(
+      throw new InvalidInputError(
         'To withdraw a waiting request, use POST /profiles/me/withdraw',
       );
     }
@@ -191,7 +185,7 @@ export class LeavingService {
         select: { cooldownUntil: true },
       });
       if (!account) {
-        throw new UnauthorizedException(); // deleted since the guard let this request in
+        throw new UnauthenticatedError(); // deleted since the guard let this request in
       }
       return this.leaveInTransaction(transaction, {
         profileId: caller.id,
@@ -223,7 +217,7 @@ export class LeavingService {
    */
   async withdraw(caller: AuthProfile): Promise<void> {
     if (caller.companyId === null) {
-      throw new ForbiddenException(
+      throw new NotAllowedError(
         'The platform admin has no request to withdraw',
       );
     }
@@ -258,12 +252,10 @@ export class LeavingService {
     // The role, not just the permission: a personal GRANT of profiles.remove
     // gets a manager past the guard, but never past this.
     if (caller.roleCode !== 'OWNER' && caller.roleCode !== 'ADMIN') {
-      throw new ForbiddenException(
-        'Only owners and the admin can remove members',
-      );
+      throw new NotAllowedError('Only owners and the admin can remove members');
     }
     if (profileId === caller.id) {
-      throw new BadRequestException('To leave, use POST /profiles/me/leave');
+      throw new InvalidInputError('To leave, use POST /profiles/me/leave');
     }
 
     // Scoped to the caller's company (the admin: any company). Another
@@ -282,17 +274,17 @@ export class LeavingService {
       },
     });
     if (!target || target.companyId === null) {
-      throw new NotFoundException('Member not found');
+      throw new NotFoundError('Member not found');
     }
     if (caller.roleCode === 'OWNER' && target.role?.code === 'OWNER') {
-      throw new ForbiddenException('Owners cannot remove an owner');
+      throw new NotAllowedError('Owners cannot remove an owner');
     }
     // Checked last: nobody learns the state of someone they may not remove.
     if (
       target.status !== ProfileStatus.ACTIVE &&
       target.status !== ProfileStatus.SUSPENDED
     ) {
-      throw new BadRequestException('Only active members can be removed');
+      throw new InvalidInputError('Only active members can be removed');
     }
     // The target's company, not the caller's: the admin has none. A const
     // keeps the narrowing (not null) inside the closure below.
@@ -390,14 +382,14 @@ export class LeavingService {
       (input.expectedStatus !== undefined &&
         leaver.status !== input.expectedStatus)
     ) {
-      throw new ConflictException('This member was just changed; reload');
+      throw new ConflictError('This member was just changed; reload');
     }
 
     const isPending = leaver.status === ProfileStatus.PENDING_APPROVAL;
     const isOwner = leaver.role?.code === 'OWNER';
     const isActiveOwner = isOwner && leaver.status === ProfileStatus.ACTIVE;
     if (!isActiveOwner && input.ownerSuccessorProfileId !== undefined) {
-      throw new BadRequestException('No owner successor is needed');
+      throw new InvalidInputError('No owner successor is needed');
     }
 
     // 3. The owner part: who leads the company once the last ACTIVE owner
@@ -423,25 +415,20 @@ export class LeavingService {
       });
       if (otherActiveOwners > 0) {
         if (input.ownerSuccessorProfileId !== undefined) {
-          throw new BadRequestException('No owner successor is needed');
+          throw new InvalidInputError('No owner successor is needed');
         }
       } else if (input.reason === 'REMOVED') {
         // Removing the last ACTIVE owner would hand the company to someone
         // else, or close it. Counted under the lock, so a co-owner leaving at
         // the same moment can't slip past this.
-        throw new ConflictException('A company needs at least one owner');
+        throw new ConflictError('A company needs at least one owner');
       } else {
         // The last ACTIVE owner, within the cooldown: an account taken over
         // through its inbox must not hand the company over or close it.
         if (input.cooldownUntil && input.cooldownUntil > now) {
-          const cooldownUntil = input.cooldownUntil.toISOString();
-          throw new HttpException(
-            {
-              statusCode: HttpStatus.FORBIDDEN,
-              message: `Leaving as the last owner is locked until ${cooldownUntil}: the account's password or phone number changed recently`,
-              cooldownUntil: cooldownUntil, // for the app to show the date
-            },
-            HttpStatus.FORBIDDEN,
+          throw new CooldownActiveError(
+            'Leaving as the last owner',
+            input.cooldownUntil,
           );
         }
         const rows = await transaction.profile.findMany({
@@ -483,7 +470,7 @@ export class LeavingService {
                 candidate.profileId === input.ownerSuccessorProfileId,
             ) ?? null;
           if (!successor) {
-            throw new BadRequestException(
+            throw new InvalidInputError(
               'This person cannot take over as owner',
             );
           }
@@ -522,7 +509,7 @@ export class LeavingService {
         data: { roleId: ownerRole.id },
       });
       if (promoted.count === 0) {
-        throw new ConflictException('This member was just changed; reload');
+        throw new ConflictError('This member was just changed; reload');
       }
       // Owners work in every branch: their assignments end, and the receipt
       // says which, one history row each.
@@ -606,7 +593,7 @@ export class LeavingService {
       data: { status: ProfileStatus.DEACTIVATED },
     });
     if (deactivated.count === 0) {
-      throw new ConflictException('This member was just changed; reload');
+      throw new ConflictError('This member was just changed; reload');
     }
 
     if (closing) {

@@ -155,7 +155,10 @@ describe('CornersService', () => {
     it('rejects ADMIN create without a companyId (400)', async () => {
       await expect(
         service.create(admin, { storeId: 'store-1' } as any),
-      ).rejects.toThrow(BadRequestException);
+      ).rejects.toMatchObject({
+        name: 'InvalidInputError',
+        message: 'companyId is required',
+      });
     });
   });
 

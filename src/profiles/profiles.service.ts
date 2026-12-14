@@ -1,11 +1,11 @@
-import {
-  BadRequestException,
-  ConflictException,
-  ForbiddenException,
-  Injectable,
-  NotFoundException,
-} from '@nestjs/common';
+import { Injectable } from '@nestjs/common';
 import { EventEmitter2 } from '@nestjs/event-emitter';
+import {
+  ConflictError,
+  InvalidInputError,
+  NotAllowedError,
+  NotFoundError,
+} from '../common/errors/domain-errors';
 import { PrismaService } from '../prisma/prisma.service';
 import { Prisma } from '../generated/prisma/client';
 import { OwnershipService } from '../authorization/ownership.service';
@@ -146,16 +146,16 @@ export class ProfilesService {
       select: { id: true, companyId: true, status: true, roleId: true },
     });
     if (!target || target.companyId === null) {
-      throw new NotFoundException('Member not found');
+      throw new NotFoundError('Member not found');
     }
     if (target.status !== ProfileStatus.PENDING_APPROVAL) {
-      throw new BadRequestException('Member is not pending approval');
+      throw new InvalidInputError('Member is not pending approval');
     }
     // Pending with a role already = a company owner waiting for their company
     // to be approved (PATCH /companies/:id/approve). Approving them here as a
     // manager or staff would leave the company with no owner.
     if (target.roleId !== null) {
-      throw new BadRequestException(
+      throw new InvalidInputError(
         'This is a company owner awaiting company approval; approve the company instead',
       );
     }
@@ -166,12 +166,12 @@ export class ProfilesService {
       },
     });
     if (!role || !isMemberRole(role.code)) {
-      throw new BadRequestException('Invalid role for a member');
+      throw new InvalidInputError('Invalid role for a member');
     }
     // The shape before the permission: owners work across the whole
     // company, so an owner with a branch is refused whoever asks.
     if (role.code === 'OWNER' && dto.cornerId !== null) {
-      throw new BadRequestException('Owners work across the whole company');
+      throw new InvalidInputError('Owners work across the whole company');
     }
 
     // A guest list, not a blacklist: the admin and owners approve freely,
@@ -181,18 +181,18 @@ export class ProfilesService {
       caller.roleCode === 'ADMIN' || caller.roleCode === 'OWNER';
     if (!isAdminOrOwner) {
       if (caller.roleCode !== 'MANAGER') {
-        throw new ForbiddenException(
+        throw new NotAllowedError(
           'Only owners and managers can approve members',
         );
       }
       if (role.code !== 'STAFF') {
-        throw new ForbiddenException('Managers can approve only as staff');
+        throw new NotAllowedError('Managers can approve only as staff');
       }
       // cornerId null is no branch at all, so never one of theirs.
       const intoTheirBranch =
         dto.cornerId !== null && caller.branchIds.includes(dto.cornerId);
       if (!intoTheirBranch) {
-        throw new ForbiddenException(
+        throw new NotAllowedError(
           'Managers can approve only into their own branch',
         );
       }
@@ -209,7 +209,7 @@ export class ProfilesService {
           companyId,
         );
         if (!isLive) {
-          throw new NotFoundException('Branch not found');
+          throw new NotFoundError('Branch not found');
         }
       }
 
@@ -228,7 +228,7 @@ export class ProfilesService {
         },
       });
       if (approved.count === 0) {
-        throw new ConflictException('This member was just changed; reload');
+        throw new ConflictError('This member was just changed; reload');
       }
 
       if (cornerId !== null) {
@@ -241,7 +241,7 @@ export class ProfilesService {
           select: { id: true },
         });
         if (started.length === 0) {
-          throw new ConflictException('Already in this branch');
+          throw new ConflictError('Already in this branch');
         }
       }
 
@@ -282,7 +282,7 @@ export class ProfilesService {
     // gets a manager past the guard, but never past this. A request has no
     // branch yet, so a manager's decline couldn't be kept to their own.
     if (caller.roleCode !== 'OWNER' && caller.roleCode !== 'ADMIN') {
-      throw new ForbiddenException(
+      throw new NotAllowedError(
         'Only owners and the admin can decline join requests',
       );
     }
@@ -298,7 +298,7 @@ export class ProfilesService {
       select: { id: true, companyId: true, status: true, roleId: true },
     });
     if (!target || target.companyId === null) {
-      throw new NotFoundException('Member not found');
+      throw new NotFoundError('Member not found');
     }
     // A join request: waiting, and no role yet. An approved member is removed
     // instead; a founder waiting for the admin has the OWNER role.
@@ -306,7 +306,7 @@ export class ProfilesService {
       target.status !== ProfileStatus.PENDING_APPROVAL ||
       target.roleId !== null
     ) {
-      throw new BadRequestException('Only a join request can be declined');
+      throw new InvalidInputError('Only a join request can be declined');
     }
     // The target's company, not the caller's: the admin has none. A const
     // keeps the narrowing (not null) inside the closure below.
@@ -326,7 +326,7 @@ export class ProfilesService {
         data: { status: ProfileStatus.REJECTED },
       });
       if (declined.count === 0) {
-        throw new ConflictException('This member was just changed; reload');
+        throw new ConflictError('This member was just changed; reload');
       }
 
       // Who declined it, when, and why: no role or branch on either side.
@@ -369,7 +369,7 @@ export class ProfilesService {
   ): Promise<ProfileView> {
     const target = await this.findTarget(caller, profileId);
     if (target.status !== ProfileStatus.ACTIVE) {
-      throw new BadRequestException('Only active members can be changed');
+      throw new InvalidInputError('Only active members can be changed');
     }
 
     // A null cornerId still counts as sent, so it's refused for anything but
@@ -412,7 +412,7 @@ export class ProfilesService {
           },
         });
         if (activeOwners < 2) {
-          throw new ConflictException('A company needs at least one owner');
+          throw new ConflictError('A company needs at least one owner');
         }
       }
 
@@ -423,7 +423,7 @@ export class ProfilesService {
           target.companyId,
         );
         if (!isLive) {
-          throw new NotFoundException('Branch not found');
+          throw new NotFoundError('Branch not found');
         }
       }
 
@@ -442,7 +442,7 @@ export class ProfilesService {
         data: { roleId: role.id },
       });
       if (changed.count === 0) {
-        throw new ConflictException('This member was just changed; reload');
+        throw new ConflictError('This member was just changed; reload');
       }
 
       const branchChanges = await this.applyBranchDecision(
@@ -505,7 +505,7 @@ export class ProfilesService {
       },
     });
     if (!person) {
-      throw new NotFoundException('Member not found');
+      throw new NotFoundError('Member not found');
     }
 
     const isSelf = person.id === caller.id;
@@ -519,7 +519,7 @@ export class ProfilesService {
         caller.branchIds.includes(assignment.companyStoreId),
       );
     if (!isSelf && !isAdminOrOwner && !sharesABranch) {
-      throw new ForbiddenException("You cannot read this member's history");
+      throw new NotAllowedError("You cannot read this member's history");
     }
 
     return this.history.page({ profileId: person.id }, query);
@@ -583,7 +583,7 @@ export class ProfilesService {
   ): Promise<MemberRow> {
     const target = await this.findMember(caller, profileId);
     if (!target) {
-      throw new NotFoundException('Member not found');
+      throw new NotFoundError('Member not found');
     }
     return target;
   }
@@ -661,7 +661,7 @@ export class ProfilesService {
           select: { id: true },
         });
         if (started.length === 0) {
-          throw new ConflictException('Already in this branch');
+          throw new ConflictError('Already in this branch');
         }
       }
       branchChanges = [{ fromCornerId: null, toCornerId: landingCornerId }];

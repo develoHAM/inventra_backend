@@ -1,4 +1,7 @@
-import { BadRequestException, ForbiddenException } from '@nestjs/common';
+import {
+  InvalidInputError,
+  NotAllowedError,
+} from '../common/errors/domain-errors';
 import { decideRoleChange, pickSuccessor } from './member-rules';
 import type { MemberRoleCode, RoleChangeDecision } from './member-rules';
 
@@ -64,31 +67,31 @@ describe('decideRoleChange', () => {
   // prettier-ignore
   it.each([
     ["an owner can't demote another owner", 'OWNER', false, 'OWNER', 'MANAGER', false,
-      new ForbiddenException("Owners cannot change an owner's role")],
+      new NotAllowedError("Owners cannot change an owner's role")],
     ["a manager can't promote staff, even in their own branch", 'MANAGER', false, 'STAFF', 'MANAGER', false,
-      new ForbiddenException('Managers can only step down themselves')],
+      new NotAllowedError('Managers can only step down themselves')],
     ["a manager can't demote another manager", 'MANAGER', false, 'MANAGER', 'STAFF', false,
-      new ForbiddenException('Managers can only step down themselves')],
+      new NotAllowedError('Managers can only step down themselves')],
     ["a manager can't touch an owner", 'MANAGER', false, 'OWNER', 'STAFF', false,
-      new ForbiddenException('Managers can only step down themselves')],
+      new NotAllowedError('Managers can only step down themselves')],
     ["a manager can't promote staff to owner", 'MANAGER', false, 'STAFF', 'OWNER', false,
-      new ForbiddenException('Managers can only step down themselves')],
+      new NotAllowedError('Managers can only step down themselves')],
     ["a manager can't promote themselves to owner", 'MANAGER', true, 'MANAGER', 'OWNER', false,
-      new ForbiddenException('Managers can only step down themselves')],
+      new NotAllowedError('Managers can only step down themselves')],
     ["staff can't promote themselves", 'STAFF', true, 'STAFF', 'MANAGER', false,
-      new ForbiddenException('You cannot change member roles')],
+      new NotAllowedError('You cannot change member roles')],
     ["staff can't promote a colleague", 'STAFF', false, 'STAFF', 'MANAGER', false,
-      new ForbiddenException('You cannot change member roles')],
+      new NotAllowedError('You cannot change member roles')],
     ["a caller with no role can't change anyone", null, false, 'STAFF', 'MANAGER', false,
-      new ForbiddenException('You cannot change member roles')],
+      new NotAllowedError('You cannot change member roles')],
     ['a branch with a promotion is malformed', 'OWNER', false, 'STAFF', 'MANAGER', true,
-      new BadRequestException('cornerId is only for demoting an owner')],
+      new InvalidInputError('cornerId is only for demoting an owner')],
     ['a branch with a promotion to owner is malformed', 'ADMIN', false, 'MANAGER', 'OWNER', true,
-      new BadRequestException('cornerId is only for demoting an owner')],
+      new InvalidInputError('cornerId is only for demoting an owner')],
     ['a branch is malformed even for a no-op (the shape is checked first)', 'ADMIN', false, 'OWNER', 'OWNER', true,
-      new BadRequestException('cornerId is only for demoting an owner')],
+      new InvalidInputError('cornerId is only for demoting an owner')],
     ['the shape is checked before who is asking: staff sending a branch gets the 400', 'STAFF', false, 'STAFF', 'MANAGER', true,
-      new BadRequestException('cornerId is only for demoting an owner')],
+      new InvalidInputError('cornerId is only for demoting an owner')],
   ] as const)(
     '%s',
     (_label, callerRole, isSelf, targetRole, requestedRole, cornerIdSent, error) => {

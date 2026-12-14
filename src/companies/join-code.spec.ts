@@ -1,4 +1,3 @@
-import { InternalServerErrorException } from '@nestjs/common';
 import { randomInt } from 'node:crypto';
 import {
   JOIN_CODE_PATTERN,
@@ -76,9 +75,10 @@ describe('generateUniqueJoinCode', () => {
     randomIntMock.mockReturnValue(11111111);
     prisma.company.findUnique.mockResolvedValue({ id: 'other-company' });
 
-    await expect(generateUniqueJoinCode(prisma as any)).rejects.toThrow(
-      InternalServerErrorException,
-    );
+    await expect(generateUniqueJoinCode(prisma as any)).rejects.toMatchObject({
+      name: 'Error',
+      message: 'Could not generate a unique join code',
+    });
     expect(prisma.company.findUnique).toHaveBeenCalledTimes(5);
   });
 });

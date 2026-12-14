@@ -1,12 +1,11 @@
-import {
-  BadRequestException,
-  ConflictException,
-  ForbiddenException,
-  Injectable,
-  Logger,
-  NotFoundException,
-} from '@nestjs/common';
+import { Injectable, Logger } from '@nestjs/common';
 import { EventEmitter2 } from '@nestjs/event-emitter';
+import {
+  ConflictError,
+  InvalidInputError,
+  NotAllowedError,
+  NotFoundError,
+} from '../common/errors/domain-errors';
 import { PrismaService } from '../prisma/prisma.service';
 import { AuthProfile } from '../auth/types/auth-profile';
 import {
@@ -52,9 +51,7 @@ export class CompaniesService {
    */
   async listWaiting(caller: AuthProfile): Promise<WaitingCompanyView[]> {
     if (caller.roleCode !== 'ADMIN') {
-      throw new ForbiddenException(
-        'Only the platform admin can review companies',
-      );
+      throw new NotAllowedError('Only the platform admin can review companies');
     }
 
     const rows = await this.prisma.company.findMany({
@@ -101,9 +98,7 @@ export class CompaniesService {
     // The role, not just the permission: a personal GRANT of
     // companies.approve never opens company review to anyone else.
     if (caller.roleCode !== 'ADMIN') {
-      throw new ForbiddenException(
-        'Only the platform admin can review companies',
-      );
+      throw new NotAllowedError('Only the platform admin can review companies');
     }
 
     const company = await this.prisma.company.findUnique({
@@ -111,11 +106,11 @@ export class CompaniesService {
       select: { id: true, approvedAt: true, deletedAt: true },
     });
     if (!company) {
-      throw new NotFoundException('Company not found');
+      throw new NotFoundError('Company not found');
     }
     // Waiting = never approved, and not refused, withdrawn or closed.
     if (company.approvedAt !== null || company.deletedAt !== null) {
-      throw new BadRequestException('This company is not waiting for approval');
+      throw new InvalidInputError('This company is not waiting for approval');
     }
 
     const approvedOwner = await this.prisma.$transaction(
@@ -127,7 +122,7 @@ export class CompaniesService {
           data: { approvedAt: new Date() },
         });
         if (approved.count === 0) {
-          throw new ConflictException('This company was just changed; reload');
+          throw new ConflictError('This company was just changed; reload');
         }
 
         const [owner] = await transaction.profile.updateManyAndReturn({
@@ -139,7 +134,7 @@ export class CompaniesService {
           data: { status: ProfileStatus.ACTIVE },
         });
         if (!owner) {
-          throw new ConflictException('This company was just changed; reload');
+          throw new ConflictError('This company was just changed; reload');
         }
         return owner;
       },
@@ -168,9 +163,7 @@ export class CompaniesService {
   ): Promise<void> {
     // The same checks as approval, in the same order.
     if (caller.roleCode !== 'ADMIN') {
-      throw new ForbiddenException(
-        'Only the platform admin can review companies',
-      );
+      throw new NotAllowedError('Only the platform admin can review companies');
     }
     const company = await this.prisma.company.findUnique({
       where: { id: companyId },
@@ -182,10 +175,10 @@ export class CompaniesService {
       },
     });
     if (!company) {
-      throw new NotFoundException('Company not found');
+      throw new NotFoundError('Company not found');
     }
     if (company.approvedAt !== null || company.deletedAt !== null) {
-      throw new BadRequestException('This company is not waiting for approval');
+      throw new InvalidInputError('This company is not waiting for approval');
     }
     const message = dto.reason ?? null;
 
@@ -197,7 +190,7 @@ export class CompaniesService {
         data: { deletedAt: new Date(), deletedByProfileId: caller.id },
       });
       if (refused.count === 0) {
-        throw new ConflictException('This company was just changed; reload');
+        throw new ConflictError('This company was just changed; reload');
       }
 
       const [owner] = await transaction.profile.updateManyAndReturn({
@@ -209,7 +202,7 @@ export class CompaniesService {
         data: { status: ProfileStatus.REJECTED },
       });
       if (!owner) {
-        throw new ConflictException('This company was just changed; reload');
+        throw new ConflictError('This company was just changed; reload');
       }
 
       // Who said no, when, and why (the same reason as a declined join request).
@@ -262,7 +255,7 @@ export class CompaniesService {
       select: { joinCode: true },
     });
     if (!company) {
-      throw new NotFoundException('Company not found');
+      throw new NotFoundError('Company not found');
     }
     return { joinCode: company.joinCode };
   }
@@ -279,7 +272,7 @@ export class CompaniesService {
       data: { joinCode: joinCode },
     });
     if (result.count === 0) {
-      throw new NotFoundException('Company not found');
+      throw new NotFoundError('Company not found');
     }
     return { joinCode: joinCode };
   }
@@ -296,17 +289,17 @@ export class CompaniesService {
   ): Promise<MembershipHistoryPage> {
     const isAdmin = caller.roleCode === 'ADMIN';
     if (!isAdmin && caller.companyId !== companyId) {
-      throw new NotFoundException('Company not found');
+      throw new NotFoundError('Company not found');
     }
     const company = await this.prisma.company.findFirst({
       where: { id: companyId, deletedAt: null },
       select: { id: true },
     });
     if (!company) {
-      throw new NotFoundException('Company not found');
+      throw new NotFoundError('Company not found');
     }
     if (!isAdmin && caller.roleCode !== 'OWNER') {
-      throw new ForbiddenException('Only owners can read the company history');
+      throw new NotAllowedError('Only owners can read the company history');
     }
 
     return this.history.page({ companyId: company.id }, query);
@@ -315,7 +308,7 @@ export class CompaniesService {
   /** The caller's own company id; the platform admin has none. */
   private requireCompany(caller: AuthProfile): string {
     if (!caller.companyId) {
-      throw new ForbiddenException('You do not belong to a company');
+      throw new NotAllowedError('You do not belong to a company');
     }
     return caller.companyId;
   }

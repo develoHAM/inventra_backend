@@ -1,6 +1,9 @@
-import { ConflictException, Logger } from '@nestjs/common';
+import { Logger } from '@nestjs/common';
 import { EventEmitter2 } from '@nestjs/event-emitter';
-import { InvalidInputError } from '../common/errors/domain-errors';
+import {
+  ConflictError,
+  InvalidInputError,
+} from '../common/errors/domain-errors';
 import { AccountDeletionService } from './account-deletion.service';
 import { PrismaService } from '../prisma/prisma.service';
 import { PhoneVerificationService } from '../phone-verification/phone-verification.service';
@@ -361,15 +364,16 @@ describe('AccountDeletionService', () => {
         timeline.push(`leave ${input.companyId}`);
         return input.companyId === 'company-b'
           ? Promise.reject(
-              new ConflictException('This member was just changed; reload'),
+              new ConflictError('This member was just changed; reload'),
             )
           : Promise.resolve(outcomes['han-a']);
       },
     );
 
-    await expect(service.deleteAccount(han, dto)).rejects.toBeInstanceOf(
-      ConflictException,
-    );
+    await expect(service.deleteAccount(han, dto)).rejects.toMatchObject({
+      name: 'ConflictError',
+      message: 'This member was just changed; reload',
+    });
     expect(timeline).toEqual([
       'lock account',
       'spend proof',

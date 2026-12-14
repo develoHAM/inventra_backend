@@ -1,15 +1,12 @@
+import { Injectable } from '@nestjs/common';
 import {
-  BadRequestException,
-  ForbiddenException,
-  Injectable,
-  NotFoundException,
-} from '@nestjs/common';
+  InvalidInputError,
+  NotAllowedError,
+} from '../common/errors/domain-errors';
 import { AuthProfile } from '../auth/types/auth-profile';
 
 @Injectable()
 export class OwnershipService {
-  constructor() {}
-
   scopeToCompany(
     profile: AuthProfile,
     field: string = 'companyId',
@@ -19,20 +16,10 @@ export class OwnershipService {
     }
 
     if (!profile.companyId) {
-      throw new ForbiddenException('User must have a company');
+      throw new NotAllowedError('User must have a company');
     }
 
     return { [field]: profile.companyId };
-  }
-
-  assertOwns(profile: AuthProfile, resourceCompanyId: string | null): void {
-    if (profile.roleCode === 'ADMIN') {
-      return;
-    }
-
-    if (resourceCompanyId !== profile.companyId) {
-      throw new NotFoundException();
-    }
   }
 
   resolveTargetCompany(
@@ -42,7 +29,7 @@ export class OwnershipService {
     const companyId =
       caller.roleCode === 'ADMIN' ? requestedCompanyId : caller.companyId;
     if (!companyId) {
-      throw new BadRequestException('companyId is required');
+      throw new InvalidInputError('companyId is required');
     }
     return companyId;
   }

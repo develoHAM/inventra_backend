@@ -148,9 +148,12 @@ describe('ProductsService', () => {
     });
 
     it('rejects ADMIN create without a companyId (400)', async () => {
-      await expect(service.create(admin, { ...dto } as any)).rejects.toThrow(
-        BadRequestException,
-      );
+      await expect(
+        service.create(admin, { ...dto } as any),
+      ).rejects.toMatchObject({
+        name: 'InvalidInputError',
+        message: 'companyId is required',
+      });
     });
   });
 
