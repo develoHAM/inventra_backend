@@ -77,6 +77,22 @@ describe('ProfilePhotosService', () => {
       });
     });
 
+    it('404s a caller whose profile is gone; nothing is uploaded', async () => {
+      prisma.profile.findFirst.mockResolvedValue(null);
+
+      await expect(
+        service.uploadAvatar(caller, {
+          buffer: Buffer.from('x'),
+          mimetype: 'image/png',
+        } as any),
+      ).rejects.toMatchObject({
+        name: 'NotFoundError',
+        message: 'User not found',
+      });
+      expect(storage.putObject).not.toHaveBeenCalled();
+      expect(prisma.profile.update).not.toHaveBeenCalled();
+    });
+
     it('presignAvatarUpload returns an upload URL + key without touching the user', async () => {
       prisma.profile.findFirst.mockResolvedValue({
         id: 'manager-1',

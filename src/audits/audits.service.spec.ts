@@ -142,6 +142,23 @@ describe('AuditsService', () => {
     expect(prisma.inventoryAudit.create).not.toHaveBeenCalled();
   });
 
+  it('create rejects the same product twice (400) before looking any up', async () => {
+    await expect(
+      service.create(owner, cornerId, {
+        ...createDto,
+        items: [
+          { companyStoreProductId: 7, productQuantity: 12 },
+          { companyStoreProductId: 7, productQuantity: 3 },
+        ],
+      } as any),
+    ).rejects.toMatchObject({
+      name: 'InvalidInputError',
+      message: 'Duplicate product in audit items',
+    });
+    expect(prisma.companyStoreProduct.findMany).not.toHaveBeenCalled();
+    expect(prisma.inventoryAudit.create).not.toHaveBeenCalled();
+  });
+
   it('findOne 404s an absent audit', async () => {
     prisma.inventoryAudit.findFirst.mockResolvedValue(null);
     await expect(
@@ -184,6 +201,20 @@ describe('AuditsService', () => {
       where: { id_companyStoreId: { id: auditId, companyStoreId: cornerId } },
       data: { deletedAt: expect.any(Date), deletedByProfileId: 'owner-1' },
     });
+  });
+
+  it('remove on an applied audit is 409: it already changed the stock', async () => {
+    prisma.inventoryAudit.findFirst.mockResolvedValue({
+      ...unappliedAudit,
+      appliedAt: new Date(),
+    });
+    await expect(
+      service.remove(owner, cornerId, auditId),
+    ).rejects.toMatchObject({
+      name: 'ConflictError',
+      message: 'Audit already applied',
+    });
+    expect(prisma.inventoryAudit.update).not.toHaveBeenCalled();
   });
 
   it('apply records an ADJUSTMENT per line (source=AUDIT) and stamps appliedAt', async () => {
@@ -501,6 +532,39 @@ describe('AuditsService', () => {
       ).rejects.toMatchObject({
         name: 'InvalidInputError',
         message: 'File must be .csv or .xlsx',
+      });
+    });
+
+    it('rejects an empty file (400)', async () => {
+      spreadsheet.parse.mockResolvedValue([]);
+      await expect(
+        service.importCreate(owner, cornerId, file('a.csv')),
+      ).rejects.toMatchObject({
+        name: 'InvalidInputError',
+        message: 'The file is empty',
+      });
+    });
+
+    it('rejects an unexpected column layout (400)', async () => {
+      spreadsheet.parse.mockResolvedValue([
+        ['a', 'b', 'c'],
+        ['x', 'y', 'z'],
+      ]);
+      await expect(
+        service.importCreate(owner, cornerId, file('a.csv')),
+      ).rejects.toMatchObject({
+        name: 'InvalidInputError',
+        message: 'Unexpected column layout',
+      });
+    });
+
+    it('rejects a header-only file (400)', async () => {
+      spreadsheet.parse.mockResolvedValue([headerRow]);
+      await expect(
+        service.importCreate(owner, cornerId, file('a.csv')),
+      ).rejects.toMatchObject({
+        name: 'InvalidInputError',
+        message: 'The file has no data rows',
       });
     });
   });

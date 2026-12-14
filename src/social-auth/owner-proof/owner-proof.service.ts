@@ -22,7 +22,10 @@ export class OwnerProofService {
     private readonly socialAuth: SocialAuthService,
   ) {}
 
-  /** Resolves when the proof holds; otherwise a 400 (or the provider's 401/503). */
+  /**
+   * Resolves when the proof holds; otherwise throws InvalidInputError (or the
+   * verifier's UnauthenticatedError / UnavailableError).
+   */
   async prove(accountId: string, proof: OwnerProof): Promise<void> {
     if (proof.type === 'password') {
       const passwordLogin = await this.prisma.accountLoginMethod.findUnique({
@@ -45,8 +48,8 @@ export class OwnerProofService {
       return;
     }
 
-    // who the provider says this is (spends the proof's nonce; 401 if the
-    // provider doesn't vouch for the credential)…
+    // who the provider says this is (spends the proof's nonce; throws
+    // UnauthenticatedError if the provider doesn't vouch for the credential)…
     const identity = await this.socialAuth.identify(proof);
     // …and it must be a login this account ALREADY has: never the one being
     // linked, never someone else's

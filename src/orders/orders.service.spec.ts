@@ -465,6 +465,16 @@ describe('OrdersService', () => {
       });
     });
 
+    it('rejects an empty file (400)', async () => {
+      spreadsheet.parse.mockResolvedValue([]);
+      await expect(
+        service.importCreate(owner, cornerId, file('o.csv')),
+      ).rejects.toMatchObject({
+        name: 'InvalidInputError',
+        message: 'The file is empty',
+      });
+    });
+
     it('rejects an unexpected column layout (400)', async () => {
       spreadsheet.parse.mockResolvedValue([
         ['a', 'b', 'c'],

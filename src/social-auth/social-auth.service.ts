@@ -55,7 +55,8 @@ export class SocialAuthService {
    * Who does this provider credential prove? Shared by sign-in and linking.
    * 1. Spend the nonce first: a replayed request stops here, before any
    *    provider call. (Whether one is REQUIRED is the verifier's call.)
-   * 2. Ask that provider's verifier (401 bad credential, 503 unreachable).
+   * 2. Ask that provider's verifier (UnauthenticatedError for a bad
+   *    credential, UnavailableError when the provider is unreachable).
    */
   async identify(body: SocialSignInDto): Promise<SocialIdentity> {
     if (body.nonce !== undefined && !(await this.nonces.consume(body.nonce))) {

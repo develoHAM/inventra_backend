@@ -23,7 +23,8 @@ export interface SocialIdentityVerifier {
   /**
    * Check the credential the app got from the provider's SDK and return who it
    * proves. `nonce` is the raw nonce the app sent, for providers that bind one.
-   * Throws 401 for a bad credential, 503 when the provider can't be reached.
+   * Throws UnauthenticatedError for a bad credential, UnavailableError when
+   * the provider can't be reached.
    */
   verify(
     credential: Record<string, unknown>,

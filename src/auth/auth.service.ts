@@ -355,11 +355,11 @@ export class AuthService {
   }
 
   /**
-   * The live session behind a refresh token, with its account. 401 for a
-   * bad, unknown or deleted-account token. A token that was ALREADY revoked
-   * means someone kept a copy (rotation hands out a new one each time): we
-   * can't tell the thief from the owner, so every session of the account
-   * ends.
+   * The live session behind a refresh token, with its account. Throws
+   * UnauthenticatedError for a bad, unknown, revoked or deleted-account
+   * token. A ROTATED token coming back means someone kept a copy (rotation
+   * hands out a new one each time): we can't tell the thief from the owner,
+   * so every session of the account ends.
    */
   private async findLiveSession(refreshToken: string) {
     try {

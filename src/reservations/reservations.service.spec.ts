@@ -108,6 +108,23 @@ describe('ReservationsService', () => {
     );
   });
 
+  it('create 404s a placement that is not on this corner; nothing is held', async () => {
+    prisma.companyStoreProduct.findFirst.mockResolvedValue(null);
+
+    await expect(
+      service.create(owner, cornerId, {
+        companyStoreProductId: placementId,
+        reservedByName: 'Kim',
+        reservedQuantity: 3,
+      } as any),
+    ).rejects.toMatchObject({
+      name: 'NotFoundError',
+      message: 'Placement not found',
+    });
+    expect(transaction.purchaseReservation.create).not.toHaveBeenCalled();
+    expect(inventory.recordWithinTransaction).not.toHaveBeenCalled();
+  });
+
   it('findAll filters by corner and passes optional query filters through', async () => {
     await service.findAll(owner, cornerId, {
       companyStoreProductId: placementId,

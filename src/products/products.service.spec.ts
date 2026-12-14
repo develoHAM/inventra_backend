@@ -191,6 +191,23 @@ describe('ProductsService', () => {
       expect(brands.findInCompany).toHaveBeenCalledWith(99, 'company-1');
       expect(prisma.product.update).not.toHaveBeenCalled();
     });
+
+    it('re-validates a changed category (400)', async () => {
+      prisma.product.findFirst.mockResolvedValue({
+        id: 'p1',
+        companyId: 'company-1',
+      });
+      categories.findActive.mockResolvedValue(null);
+
+      await expect(
+        service.update(owner, 'p1', { categoryId: 99 } as any),
+      ).rejects.toMatchObject({
+        name: 'InvalidInputError',
+        message: 'Invalid category',
+      });
+      expect(categories.findActive).toHaveBeenCalledWith(99);
+      expect(prisma.product.update).not.toHaveBeenCalled();
+    });
   });
 
   describe('remove (creator-scoped)', () => {

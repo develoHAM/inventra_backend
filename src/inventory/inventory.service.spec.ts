@@ -211,6 +211,24 @@ describe('InventoryService', () => {
     });
   });
 
+  it('404s a placement with no stock row; nothing is written', async () => {
+    transaction.companyStoreProductStock.findUnique.mockResolvedValue(null);
+
+    await expect(
+      service.record(owner, 'corner-1', 7, {
+        transactionType: 'SALE',
+        quantity: 1,
+      } as any),
+    ).rejects.toMatchObject({
+      name: 'NotFoundError',
+      message: 'Stock not found',
+    });
+    expect(
+      transaction.companyStoreProductStock.updateMany,
+    ).not.toHaveBeenCalled();
+    expect(transaction.inventoryTransaction.create).not.toHaveBeenCalled();
+  });
+
   it('recordWithinTransaction applies an ADJUSTMENT and stamps the source (runs on the passed tx)', async () => {
     const result = await service.recordWithinTransaction(
       transaction,
@@ -394,6 +412,18 @@ describe('InventoryService', () => {
         where: { companyStoreProductId: 7 },
         orderBy: { createdAt: 'desc' },
       });
+    });
+
+    it('404s a placement that is not on this corner; its ledger is never read', async () => {
+      prisma.companyStoreProduct.findFirst.mockResolvedValue(null);
+
+      await expect(
+        service.findForPlacement(owner, 'corner-1', 7),
+      ).rejects.toMatchObject({
+        name: 'NotFoundError',
+        message: 'Placement not found',
+      });
+      expect(prisma.inventoryTransaction.findMany).not.toHaveBeenCalled();
     });
   });
 });

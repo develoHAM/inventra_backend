@@ -315,7 +315,8 @@ export class AccountCompaniesService {
    * Inside the caller's transaction: spend the contact-email proof, if one
    * was sent, and return the address to store (null = none sent). The DTO
    * guarantees both fields or neither. A bad, used or expired proof (or one
-   * issued for another address) throws 400, rolling the transaction back.
+   * issued for another address) throws InvalidInputError, rolling the
+   * transaction back.
    */
   private async spendContactEmailProof(
     transaction: Prisma.TransactionClient,

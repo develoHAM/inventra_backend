@@ -52,7 +52,7 @@ export function decideRoleChange(input: {
 
   // 1. The shape of the request: a branch only makes sense for an owner
   //    being demoted (it's where they land). Checked before who is asking,
-  //    so a malformed request gets the same 400 from anyone.
+  //    so a malformed request gets the same InvalidInputError from anyone.
   if (input.cornerIdSent && !isOwnerDemotion) {
     throw new InvalidInputError('cornerId is only for demoting an owner');
   }

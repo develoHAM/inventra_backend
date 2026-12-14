@@ -747,6 +747,22 @@ describe('ProfilesService', () => {
       expect(history.record).not.toHaveBeenCalled();
       expect(eventEmitter.emit).not.toHaveBeenCalled();
     });
+
+    it('409 when they already have a live assignment in that branch (the insert is skipped); no history row, nothing sent', async () => {
+      tx.profileBranch.createManyAndReturn.mockResolvedValue([]);
+
+      await expect(
+        service.approve(owner, 'member-1', {
+          roleId: 4,
+          cornerId: 'corner-a',
+        }),
+      ).rejects.toMatchObject({
+        name: 'ConflictError',
+        message: 'Already in this branch',
+      });
+      expect(history.record).not.toHaveBeenCalled();
+      expect(eventEmitter.emit).not.toHaveBeenCalled();
+    });
   });
 
   describe('decline', () => {
@@ -1215,6 +1231,22 @@ describe('ProfilesService', () => {
             toCornerId: null,
           }),
         ]);
+      });
+
+      it('409 when they already have a live assignment in the branch they chose (the insert is skipped); no history row, nothing sent', async () => {
+        tx.profileBranch.createManyAndReturn.mockResolvedValue([]);
+
+        await expect(
+          service.changeRole(steppingDownOwner, 'owner-2', {
+            role: 'MANAGER',
+            cornerId: 'corner-a',
+          }),
+        ).rejects.toMatchObject({
+          name: 'ConflictError',
+          message: 'Already in this branch',
+        });
+        expect(history.record).not.toHaveBeenCalled();
+        expect(eventEmitter.emit).not.toHaveBeenCalled();
       });
 
       it('409 when they are the last active owner; nothing is changed', async () => {
