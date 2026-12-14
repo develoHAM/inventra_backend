@@ -1,7 +1,7 @@
 # Inventra — Project Status & Handoff
 
 > Living status doc. Read this first when resuming (especially on a different machine).
-> Last updated: 2026-12-08.
+> Last updated: 2026-12-15.
 
 **Inventra** = multi-tenant inventory-management SaaS (Korean concession-store model — companies operate "corners" inside physical stores).
 **Stack:** NestJS 11 · Prisma 7 (driver adapters, client generated to `src/generated/prisma`) · PostgreSQL · Jest + supertest · npm.
@@ -31,8 +31,22 @@
 | Members | **One sign-in, many companies** (membership piece 2 of 3: a profile per company, switching, join/create from inside the app) | ✅ complete (Tasks 1, 1b, 2–7) |
 | Members | **Many branches & leaving** (membership piece 3 of 3: several branches per person, leaving, removal, company closure, account deletion) | ✅ complete (Tasks 1–5) |
 | Requests | **Requests & review** (declining a join request · the business registration certificate with the admin's review and refusal · changing your phone number) | ✅ complete (3 of 3) |
+| Errors | **No HTTP exceptions in services** (domain errors, one filter, a lint rule) | ✅ complete (Tasks 1–4) |
 
-## Where we are right now — Sign-in and cooldown hardening: Tasks 1–3 complete (2026-12-08)
+## Where we are right now — No HTTP exceptions in services: Tasks 1–4 complete (2026-12-15)
+
+Spec `docs/superpowers/specs/2026-12-14-no-http-exceptions-in-services-design.md`, plan `docs/superpowers/plans/2026-12-14-no-http-exceptions-in-services.md` (4 tasks, native execution). The user's decision of 2026-12-08: services speak business, and only the edge speaks HTTP. No migration, no e2e edited, every response unchanged except the two 500s below.
+
+- **Task 1** (`cda0115`), **the errors and the filter:** `src/common/errors/domain-errors.ts` (`DomainError`, seven families, and the named classes `CooldownActiveError` and `ImportFailedError`) and `DomainErrorFilter`, registered with `APP_FILTER` in `AppModule`. It extends Nest's `BaseExceptionFilter`, so Nest still builds and sends the response. An error thrown without a message keeps a body without `error`.
+- **Task 2** (`83ce142`): sign-in, accounts, devices, phone and email verification, social login (85 throws, 15 files).
+- **Task 3** (`c2358b2`): companies, members, leaving, branches, photos, history, tenant scoping (77 throws, 9 files). `OwnershipService.assertOwns` is deleted: nothing called it. `674ce4c` removes unused imports.
+- **Task 4:** catalog, stores, corners, placements, inventory, orders, audits, reservations (53 throws, 10 files), and the lint rule: `no-restricted-imports` reports `HttpStatus` and every `…Exception` of `@nestjs/common` outside guards, decorators, pipes, filters, controllers, `main.ts` and specs.
+- **App contract, the one change:** two 500s now answer Nest's generic `{ statusCode: 500, message: 'Internal server error' }`, with the real message in the server log: no free join code after 5 draws, and a misconfigured inventory effect.
+- **1716 unit tests green (108 suites) + 394 e2e green (19 suites)** — both **measured** 2026-12-15 (`Tests: 394 passed, 394 total`, on a database rebuilt from all 40 migrations).
+
+**Next:** to be chosen. Candidates from the phone-change spec's "Built for later": identity verification (PASS/NICE/KCB), recycled numbers, the admin restoring an account by hand, request throttling.
+
+## Sign-in and cooldown hardening: complete (2026-12-14)
 
 Spec `docs/superpowers/specs/2026-12-07-sign-in-and-cooldown-hardening-design.md`, plan `docs/superpowers/plans/2026-12-07-sign-in-and-cooldown-hardening.md` (3 tasks, native execution). The five gaps the follow-ups piece left as rulings (14, 4, 5, 11, 2), decided by the user 2026-12-07; all the same shape: something that signs in, signs out or changes an account without serializing with the others.
 
@@ -59,8 +73,6 @@ Spec `docs/superpowers/specs/2026-12-07-sign-in-and-cooldown-hardening-design.md
   - Before logging out, wait for an in-flight refresh and log out with the newest refresh token.
   - After the reuse alarm every device is signed out (each got the alert): sign in again, then register the push token.
 - **1688 unit tests green (106 suites) + 394 e2e green (19 suites)** — both **measured** 2026-12-14, after the final review's fixes and the rename (`Tests: 394 passed, 394 total`, on a database rebuilt from all 40 migrations).
-
-**Next:** the user decided (2026-12-08) to standardize the codebase so **no service throws an HTTP exception directly**: services throw their own error classes (like `DeadDeviceTokenError`), and exception filters (`@Catch`, `APP_FILTER`) turn them into responses, keeping every response body the app relies on. Its own piece: brainstorm → spec → plan. Later, from the phone-change spec's "Built for later": identity verification (PASS/NICE/KCB), recycled numbers, the admin restoring an account by hand, request throttling.
 
 ## Final-review follow-ups: complete (2026-12-07)
 
@@ -300,7 +312,7 @@ New track, designed in `docs/superpowers/specs/2026-09-23-notifications-and-acco
 - **Race-proof by conditional `updateMany`** (check + change in one statement): claiming a check (`checkAttempts < 10`), issuing the token (`verifiedAt: null`), and `consume` (hash + phone + purpose + unused + unexpired). `consume(tx, …)` runs inside the signup transaction, so a failed signup leaves the token unspent; `registerMember` now uses a `$transaction` too.
 - `PhoneOwnershipVerifier` behind the `PHONE_VERIFIER` token: `OctomoPhoneVerifier` (`fetch`, 5 s `AbortSignal.timeout`, non-2xx throws + logs OCTOMO's message, only a boolean `true` counts) or `FakePhoneVerifier` (e2e: `receive(phone, code)`). Env `PHONE_VERIFIER=octomo|fake` (no default), `OCTOMO_API_KEY` required for octomo, `fake` refused in production (Zod `superRefine`).
 - **383 unit tests green (33 suites) + 106 e2e green† (11 suites).** e2e: `test/helpers/phone.ts` (`testPhones(suite)` per-suite phone blocks — users.phone is unique across the shared DB; `verifiedPhone(app, nextPhone)` runs the real flow); `test/phone-verification.e2e-spec.ts`.
-- ⚠️ Gotchas: a reused signup token yields **409** (the phone-taken check precedes `consume`), not 400. e2e signups need `PHONE_VERIFIER=fake` in `.env.test`. HTTP exceptions stay in services (no non-HTTP caller needs domain errors).
+- ⚠️ Gotchas: a reused signup token yields **409** (the phone-taken check precedes `consume`), not 400. e2e signups need `PHONE_VERIFIER=fake` in `.env.test`. (HTTP exceptions stayed in services at the time; since 2026-12-15 services throw domain errors.)
 
 **Join code endpoints ✅ (mini-slice, 2026-10-03)** — plan `docs/superpowers/plans/2026-10-03-company-join-code-endpoints.md`. The code staff type at member signup had no endpoint at all (e2e read it from the DB).
 - `GET /companies/me/join-code` (`companies.invite`: OWNER + MANAGER) and `POST /companies/me/join-code/rotate` (`companies.rotateJoinCode`: OWNER; 200) → `{ joinCode }`. "me" = `caller.companyId` from the JWT (other tenants unreachable); no company (platform admin) → 403; pending → 403 via the guard. Rotation: the old code stops working at once; existing members unaffected.
@@ -404,9 +416,9 @@ The DB, secrets, and generated client are **not** in the repo. After `git pull`:
 3. `docker compose up -d` (postgres + redis + **minio** + **mailpit** — MinIO console at `localhost:${MINIO_CONSOLE_PORT}`, Mailpit inbox at `localhost:${MAILPIT_UI_PORT}`). The app and **every** e2e suite need Redis up (BullMQ connects at boot), and every suite that signs up with a password needs Mailpit (sign-up reads an email code).
 4. `npx prisma generate` (client generates into `src/generated/prisma`, which is gitignored)
 5. `npx prisma migrate deploy` then `npm run seed` (or `npx prisma migrate reset --force` which also seeds via `prisma/seed.ts`). **An existing database whose admin has no phone yet** (anything seeded before 2026-11-29): `20261129131220_accounts_phone_required` fails on the NULL and changes nothing. Since 2026-12-06 **the seed never changes an existing admin's number**, so give the admin its phone by hand, in `psql`, with the values from that machine's `.env` (digits only, and the email lowercase): `UPDATE accounts SET phone = '<SEED_ADMIN_PHONE>' WHERE id = (SELECT account_id FROM account_login_methods WHERE method = 'local' AND email = '<SEED_ADMIN_EMAIL>');` (1 row). If the database is otherwise up to date, run that, then `migrate deploy`. If it's further behind, `migrate deploy` applies the older migrations and stops at this one, marked failed; then `npx prisma migrate resolve --rolled-back 20261129131220_accounts_phone_required`, the `UPDATE` above, check `SELECT count(*) FROM accounts WHERE phone IS NULL` is 0, and `migrate deploy` again (`20261206020717_phone_claims` then gives the admin its claim).
-6. `npm test` (unit — 1688 green across 106 suites) and `npm run test:e2e` (19 suites, incl. uploads, CSV·xlsx import/export, notifications via Mailpit, phone verification, account recovery, push, social login, members, accounts, leaving and the phone change)
+6. `npm test` (unit — 1716 green across 108 suites) and `npm run test:e2e` (19 suites, incl. uploads, CSV·xlsx import/export, notifications via Mailpit, phone verification, account recovery, push, social login, members, accounts, leaving and the phone change)
 
-Latest migration: `prisma/migrations/20261207162039_account_cooldown`. (`20261206020717_phone_claims` gives every existing live account its claim, so `migrate deploy` is enough on an older database.) The seed also adds new permissions (e.g. `companies.refuse`), so run `npm run seed` after every pull that changes `prisma/seed.ts`. **Keep the `prisma` CLI + `@prisma/client` + `@prisma/adapter-pg` all on the same major (v7); don't bump to the v8 RC.**
+Latest migration: `prisma/migrations/20261213153847_account_last_signed_out_at`. (`20261206020717_phone_claims` gives every existing live account its claim, so `migrate deploy` is enough on an older database.) The seed also adds new permissions (e.g. `companies.refuse`), so run `npm run seed` after every pull that changes `prisma/seed.ts`. **Keep the `prisma` CLI + `@prisma/client` + `@prisma/adapter-pg` all on the same major (v7); don't bump to the v8 RC.**
 
 ⚠️ **A dev database from before the roles & branches track** (e.g. the other laptop's): `20261107182006_branch_managers` drops `company_stores.manager_user_id` **without copying it** (only this machine's database was checked, and it had no manager links). Before `migrate deploy` there, note each corner's manager, then put them back with `POST /profiles/:id/branches { cornerId }` (the old `PUT /users/:id/branch` is gone).
 

@@ -143,3 +143,15 @@ The message says "services throw domain errors (src/common/errors); only the edg
 - How the service specs assert class + message (a shared assertion style, `rejects.toThrow(Class)` plus the message, or `rejects.toEqual(new Class('…'))`), as long as both are checked.
 - The order of the areas and how they're grouped into tasks.
 - The filter's internal shape (a chain of `instanceof` checks, or a lookup), as long as special classes win over their families.
+
+## As built (2026-12-15)
+
+Built as designed, in four tasks: `cda0115`, `83ce142`, `c2358b2` and Task 4. 215 throws in 34 files were converted, and a script compared each with the old code: 202 kept their text and became the matching family, and 13 are the special shapes (429s, cooldowns, imports, the two 500s). What differs from the text above:
+
+- **The filter's registration:** `APP_FILTER`, after trying `useGlobalFilters` in `main.ts` (section 2 says why).
+- **`OwnershipService.assertOwns` was deleted, not converted:** nothing called it. So 12 message-less sites were left in services, all `UnauthenticatedError()`, and `OwnershipService` throws 2 errors.
+- **The lint rule matches names by pattern** (`^HttpStatus$|Exception$`), not from the list of nine in section 4: Nest exports 23 exceptions, and the list would have missed `GoneException`, `PayloadTooLargeException` and others. Files are exempt by name (`*.guard.ts`, `*.decorator.ts`, `*.pipe.ts`, `*.filter.ts`, `*.controller.ts`, `main.ts`, specs), so `src/common/errors` needs no exemption of its own.
+- **Spec assertions:** `rejects.toMatchObject({ name: '<Class>', message: '<exact text>' })`, plus the data fields.
+- **The misconfigured inventory effect got its first test.**
+
+Measured 2026-12-15: 1716 unit (108 suites), 394 e2e (19 suites, 40 migrations, no e2e file edited).

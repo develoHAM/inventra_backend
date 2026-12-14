@@ -1,4 +1,3 @@
-import { BadRequestException, NotFoundException } from '@nestjs/common';
 import { OrdersService } from './orders.service';
 import { AuthProfile } from '../auth/types/auth-profile';
 import { ProfileStatus } from '../generated/prisma/enums';
@@ -149,7 +148,10 @@ describe('OrdersService', () => {
           { companyStoreProductId: 7, productOrderQuantity: 2 },
         ],
       } as any),
-    ).rejects.toThrow(BadRequestException);
+    ).rejects.toMatchObject({
+      name: 'InvalidInputError',
+      message: 'Duplicate product in order items',
+    });
     expect(prisma.order.create).not.toHaveBeenCalled();
     expect(eventEmitter.emit).not.toHaveBeenCalled();
   });
@@ -158,7 +160,10 @@ describe('OrdersService', () => {
     prisma.companyStoreProduct.findMany.mockResolvedValue([{ id: 7 }]); // only one of two
     await expect(
       service.create(owner, cornerId, createDto as any),
-    ).rejects.toThrow(BadRequestException);
+    ).rejects.toMatchObject({
+      name: 'InvalidInputError',
+      message: 'One or more items are not placements on this corner',
+    });
     expect(prisma.order.create).not.toHaveBeenCalled();
   });
 
@@ -175,9 +180,12 @@ describe('OrdersService', () => {
 
   it('findOne 404s an absent/soft-deleted order', async () => {
     prisma.order.findFirst.mockResolvedValue(null);
-    await expect(service.findOne(owner, cornerId, orderId)).rejects.toThrow(
-      NotFoundException,
-    );
+    await expect(
+      service.findOne(owner, cornerId, orderId),
+    ).rejects.toMatchObject({
+      name: 'NotFoundError',
+      message: 'Order not found',
+    });
   });
 
   it('update swaps the item set inside a transaction', async () => {
@@ -321,7 +329,10 @@ describe('OrdersService', () => {
 
       await expect(
         service.exportOrder(owner, cornerId, orderId),
-      ).rejects.toThrow(NotFoundException);
+      ).rejects.toMatchObject({
+        name: 'NotFoundError',
+        message: 'Order not found',
+      });
       expect(spreadsheet.toBuffer).not.toHaveBeenCalled();
     });
   });
@@ -430,42 +441,28 @@ describe('OrdersService', () => {
       resolvable();
       const createSpy = jest.spyOn(service, 'create');
 
-      expect.assertions(3);
-      try {
-        await service.importCreate(owner, cornerId, file('o.csv'));
-      } catch (thrown) {
-        expect(thrown).toBeInstanceOf(BadRequestException);
-        const response = (thrown as BadRequestException).getResponse() as {
-          errors: { row: number; error: string }[];
-        };
-        expect(response.errors).toEqual(
-          expect.arrayContaining([
-            expect.objectContaining({
-              row: 2,
-              error: expect.stringContaining('Quantity'),
-            }),
-            expect.objectContaining({
-              row: 3,
-              error: expect.stringContaining('Unknown barcode'),
-            }),
-            expect.objectContaining({
-              row: 4,
-              error: expect.stringContaining('Duplicate'),
-            }),
-            expect.objectContaining({
-              row: 5,
-              error: expect.stringContaining('Title differs'),
-            }),
-          ]),
-        );
-      }
+      await expect(
+        service.importCreate(owner, cornerId, file('o.csv')),
+      ).rejects.toMatchObject({
+        name: 'ImportFailedError',
+        message: 'Import failed',
+        errors: [
+          { row: 5, error: 'Title differs from the first data row' },
+          { row: 2, error: 'Quantity must be an integer ≥ 1' },
+          { row: 3, error: 'Unknown barcode "ZZZ"' },
+          { row: 4, error: 'Duplicate barcode "BC-1"' },
+        ],
+      });
       expect(createSpy).not.toHaveBeenCalled();
     });
 
     it('rejects a non-csv/xlsx extension (400)', async () => {
       await expect(
         service.importCreate(owner, cornerId, file('o.txt')),
-      ).rejects.toThrow(BadRequestException);
+      ).rejects.toMatchObject({
+        name: 'InvalidInputError',
+        message: 'File must be .csv or .xlsx',
+      });
     });
 
     it('rejects an unexpected column layout (400)', async () => {
@@ -475,14 +472,20 @@ describe('OrdersService', () => {
       ]);
       await expect(
         service.importCreate(owner, cornerId, file('o.csv')),
-      ).rejects.toThrow(BadRequestException);
+      ).rejects.toMatchObject({
+        name: 'InvalidInputError',
+        message: 'Unexpected column layout',
+      });
     });
 
     it('rejects a header-only file (400)', async () => {
       spreadsheet.parse.mockResolvedValue([headerRow]);
       await expect(
         service.importCreate(owner, cornerId, file('o.csv')),
-      ).rejects.toThrow(BadRequestException);
+      ).rejects.toMatchObject({
+        name: 'InvalidInputError',
+        message: 'The file has no data rows',
+      });
     });
   });
 });

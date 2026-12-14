@@ -1,8 +1,9 @@
+import { Injectable } from '@nestjs/common';
 import {
-  BadRequestException,
-  Injectable,
-  NotFoundException,
-} from '@nestjs/common';
+  ImportFailedError,
+  InvalidInputError,
+  NotFoundError,
+} from '../common/errors/domain-errors';
 import { PrismaService } from '../prisma/prisma.service';
 import { CornersService } from '../corners/corners.service';
 import { OrderItemDto } from './dto/order-item.dto';
@@ -50,19 +51,19 @@ export class OrdersService {
     const ext = file.originalname.split('.').pop()?.toLowerCase();
     const format = ext === 'csv' ? 'csv' : ext === 'xlsx' ? 'xlsx' : null;
     if (!format) {
-      throw new BadRequestException('File must be .csv or .xlsx');
+      throw new InvalidInputError('File must be .csv or .xlsx');
     }
 
     const rows = await this.spreadsheet.parse(format, file.buffer);
     if (rows.length === 0) {
-      throw new BadRequestException('The file is empty');
+      throw new InvalidInputError('The file is empty');
     }
     if (rows[0].length !== this.ORDER_EXPORT_COLUMNS.length) {
-      throw new BadRequestException('Unexpected column layout');
+      throw new InvalidInputError('Unexpected column layout');
     }
     const dataRows = rows.slice(1);
     if (dataRows.length === 0) {
-      throw new BadRequestException('The file has no data rows');
+      throw new InvalidInputError('The file has no data rows');
     }
 
     const titleIdx = this.orderColIndex('title');
@@ -178,10 +179,7 @@ export class OrdersService {
     });
 
     if (errors.length > 0) {
-      throw new BadRequestException({
-        message: 'Import failed',
-        errors: errors,
-      });
+      throw new ImportFailedError(errors);
     }
 
     const dto: CreateOrderDto = {
@@ -199,7 +197,7 @@ export class OrdersService {
     const placementIds = items.map((item) => item.companyStoreProductId);
     const uniquePlacementIds = new Set(placementIds);
     if (uniquePlacementIds.size !== placementIds.length) {
-      throw new BadRequestException('Duplicate product in order items');
+      throw new InvalidInputError('Duplicate product in order items');
     }
 
     const livePlacements = await this.prisma.companyStoreProduct.findMany({
@@ -211,7 +209,7 @@ export class OrdersService {
       select: { id: true },
     });
     if (livePlacements.length !== uniquePlacementIds.size) {
-      throw new BadRequestException(
+      throw new InvalidInputError(
         'One or more items are not placements on this corner',
       );
     }
@@ -223,7 +221,7 @@ export class OrdersService {
       include: { orderItems: true },
     });
     if (!order) {
-      throw new NotFoundException('Order not found');
+      throw new NotFoundError('Order not found');
     }
     return order;
   }
@@ -362,7 +360,7 @@ export class OrdersService {
       },
     });
     if (!order) {
-      throw new NotFoundException('Order not found');
+      throw new NotFoundError('Order not found');
     }
 
     const rows = order.orderItems.map((item) => ({

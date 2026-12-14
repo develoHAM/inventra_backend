@@ -1,10 +1,9 @@
+import { Injectable } from '@nestjs/common';
 import {
-  BadRequestException,
-  ConflictException,
-  Injectable,
-  InternalServerErrorException,
-  NotFoundException,
-} from '@nestjs/common';
+  ConflictError,
+  InvalidInputError,
+  NotFoundError,
+} from '../common/errors/domain-errors';
 import {
   InventoryTransactionType,
   TransactionSourceType,
@@ -41,7 +40,7 @@ export class InventoryService {
       where: { id: placementId, companyStoreId: cornerId, deletedAt: null },
     });
     if (!placement) {
-      throw new NotFoundException('Placement not found');
+      throw new NotFoundError('Placement not found');
     }
 
     const { ledgerEntry, stockChange } = await this.prisma.$transaction((tx) =>
@@ -68,14 +67,14 @@ export class InventoryService {
     const effect = EFFECTS[dto.transactionType];
     const q = dto.quantity;
     if (effect.kind !== 'set' && q < 1) {
-      throw new BadRequestException('Quantity must be at least 1');
+      throw new InvalidInputError('Quantity must be at least 1');
     }
 
     const stock = await tx.companyStoreProductStock.findUnique({
       where: { companyStoreProductId: placementId },
     });
     if (!stock) {
-      throw new NotFoundException('Stock not found');
+      throw new NotFoundError('Stock not found');
     }
 
     let quantityBefore: number;
@@ -101,7 +100,7 @@ export class InventoryService {
             data: { [field]: { decrement: q } },
           });
           if (count === 0) {
-            throw new ConflictException('Insufficient stock');
+            throw new ConflictError('Insufficient stock');
           }
         } else {
           await tx.companyStoreProductStock.update({
@@ -114,7 +113,7 @@ export class InventoryService {
         (delta) => delta.field === effect.primaryBucket,
       )?.sign;
       if (primarySign === undefined) {
-        throw new InternalServerErrorException(
+        throw new Error(
           `Inventory effect misconfigured: primaryBucket "${effect.primaryBucket}" is not among the deltas for ${dto.transactionType}`,
         );
       }
@@ -160,7 +159,7 @@ export class InventoryService {
       where: { id: placementId, companyStoreId: cornerId, deletedAt: null },
     });
     if (!placement) {
-      throw new NotFoundException('Placement not found');
+      throw new NotFoundError('Placement not found');
     }
     return this.prisma.inventoryTransaction.findMany({
       where: { companyStoreProductId: placementId },

@@ -52,7 +52,7 @@
 
 ---
 
-### Task 1: The domain errors and the filter (no throw site changes)
+### Task 1: The domain errors and the filter (no throw site changes) — ✅ done (unit 1718, e2e 394, measured 2026-12-14)
 
 **Files:**
 - Create: `src/common/errors/domain-errors.ts`, `src/common/errors/domain-error.filter.ts`
@@ -98,7 +98,7 @@
 - [ ] **Step 6 (human):** the e2e. Expected: 394 passed, unchanged (no domain error is thrown yet).
 - [ ] **Step 7:** commit and push: `feat(errors): domain errors, and a filter that turns them into today's responses`.
 
-### Task 2: Sign-in, accounts and verification throw domain errors
+### Task 2: Sign-in, accounts and verification throw domain errors — ✅ done (unit 1718, e2e 394, measured 2026-12-15)
 
 **Files:**
 - Modify (production, 85 throw sites):
@@ -126,7 +126,7 @@
 - [ ] **Step 5 (human):** the e2e. Expected: 394 passed. **This is the first proof the filter is registered** (Review Focus 1).
 - [ ] **Step 6:** commit and push: `refactor(auth,accounts,verification,social-auth): throw domain errors`.
 
-### Task 3: Membership throws domain errors
+### Task 3: Membership throws domain errors — ✅ done (unit 1715, e2e 394, measured 2026-12-15; `assertOwns` deleted instead of converted)
 
 **Files:**
 - Modify (production, 78 throw sites):
@@ -148,7 +148,7 @@
 - [ ] **Step 5 (human):** the e2e. Expected: 394 passed.
 - [ ] **Step 6:** commit and push: `refactor(companies,profiles,authorization): throw domain errors`.
 
-### Task 4: Catalog, stock, orders and audits; the lint rule; docs
+### Task 4: Catalog, stock, orders and audits; the lint rule; docs — ✅ done (unit 1716, e2e 394, measured 2026-12-15; the lint rule uses a name pattern, see the spec's As built)
 
 **Files:**
 - Modify (production, 53 throw sites):

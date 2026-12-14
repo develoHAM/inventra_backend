@@ -1,4 +1,3 @@
-import { BadRequestException, NotFoundException } from '@nestjs/common';
 import { BrandsService } from './brands.service';
 import { OwnershipService } from '../authorization/ownership.service';
 import { AuthProfile } from '../auth/types/auth-profile';
@@ -109,7 +108,10 @@ describe('BrandsService', () => {
   it('findOne 404s an absent / cross-tenant brand and scopes the lookup', async () => {
     prisma.brand.findFirst.mockResolvedValue(null);
 
-    await expect(service.findOne(owner, 99)).rejects.toThrow(NotFoundException);
+    await expect(service.findOne(owner, 99)).rejects.toMatchObject({
+      name: 'NotFoundError',
+      message: 'Brand not found',
+    });
     expect(prisma.brand.findFirst).toHaveBeenCalledWith({
       where: { id: 99, createdByCompanyId: 'company-1', deletedAt: null },
     });
@@ -185,7 +187,10 @@ describe('BrandsService', () => {
 
       await expect(
         service.confirmLogo(owner, brandId, { key: 'brands/8/x.jpg' } as any),
-      ).rejects.toThrow(BadRequestException);
+      ).rejects.toMatchObject({
+        name: 'InvalidInputError',
+        message: 'Key does not belong to this brand',
+      });
       expect(storage.objectExists).not.toHaveBeenCalled();
     });
 
@@ -201,7 +206,10 @@ describe('BrandsService', () => {
         service.confirmLogo(owner, brandId, {
           key: `brands/${brandId}/x.jpg`,
         } as any),
-      ).rejects.toThrow(BadRequestException);
+      ).rejects.toMatchObject({
+        name: 'InvalidInputError',
+        message: 'Uploaded object not found',
+      });
       expect(prisma.brand.update).not.toHaveBeenCalled();
     });
 

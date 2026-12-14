@@ -1,9 +1,5 @@
-import {
-  BadRequestException,
-  ConflictException,
-  NotFoundException,
-} from '@nestjs/common';
 import { InventoryService } from './inventory.service';
+import { EFFECTS } from './inventory-effects';
 import { AuthProfile } from '../auth/types/auth-profile';
 import { ProfileStatus } from '../generated/prisma/enums';
 import { NotificationEvent } from '../notifications/notification-events';
@@ -115,7 +111,10 @@ describe('InventoryService', () => {
         transactionType: 'SALE',
         quantity: 99,
       } as any),
-    ).rejects.toThrow(ConflictException);
+    ).rejects.toMatchObject({
+      name: 'ConflictError',
+      message: 'Insufficient stock',
+    });
     expect(transaction.inventoryTransaction.create).not.toHaveBeenCalled();
   });
 
@@ -170,7 +169,32 @@ describe('InventoryService', () => {
         transactionType: 'SALE',
         quantity: 0,
       } as any),
-    ).rejects.toThrow(BadRequestException);
+    ).rejects.toMatchObject({
+      name: 'InvalidInputError',
+      message: 'Quantity must be at least 1',
+    });
+  });
+
+  it('a stock rule whose primary bucket is not among its changes is our bug: a plain Error (500), and no ledger entry', async () => {
+    const misconfigured = jest.replaceProperty(EFFECTS, 'SALE', {
+      kind: 'delta',
+      deltas: [{ field: 'availableQuantity', sign: -1 }],
+      primaryBucket: 'reservedQuantity',
+    });
+    const refusal: unknown = await service
+      .record(owner, 'corner-1', 7, {
+        transactionType: 'SALE',
+        quantity: 1,
+      } as any)
+      .catch((error: unknown) => error);
+    misconfigured.restore(); // before the checks, so a failure here can't reach the next test
+
+    expect(refusal).toMatchObject({
+      name: 'Error',
+      message:
+        'Inventory effect misconfigured: primaryBucket "reservedQuantity" is not among the deltas for SALE',
+    });
+    expect(transaction.inventoryTransaction.create).not.toHaveBeenCalled();
   });
 
   it('404s an absent placement', async () => {
@@ -181,7 +205,10 @@ describe('InventoryService', () => {
         transactionType: 'SALE',
         quantity: 1,
       } as any),
-    ).rejects.toThrow(NotFoundException);
+    ).rejects.toMatchObject({
+      name: 'NotFoundError',
+      message: 'Placement not found',
+    });
   });
 
   it('recordWithinTransaction applies an ADJUSTMENT and stamps the source (runs on the passed tx)', async () => {

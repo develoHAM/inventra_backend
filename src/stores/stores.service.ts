@@ -1,4 +1,5 @@
-import { Injectable, NotFoundException } from '@nestjs/common';
+import { Injectable } from '@nestjs/common';
+import { NotFoundError } from '../common/errors/domain-errors';
 import { PrismaService } from '../prisma/prisma.service';
 import { CreateStoreDto } from './dto/create-store.dto';
 import { UpdateStoreDto } from './dto/update-store.dto';
@@ -25,7 +26,7 @@ export class StoresService {
   async findOne(id: string) {
     const store = await this.findActive(id);
     if (!store) {
-      throw new NotFoundException('Store not found');
+      throw new NotFoundError('Store not found');
     }
     return store;
   }

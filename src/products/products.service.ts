@@ -1,10 +1,10 @@
+import { Injectable } from '@nestjs/common';
 import {
-  BadRequestException,
-  ConflictException,
-  ForbiddenException,
-  Injectable,
-  NotFoundException,
-} from '@nestjs/common';
+  ConflictError,
+  InvalidInputError,
+  NotAllowedError,
+  NotFoundError,
+} from '../common/errors/domain-errors';
 import { PrismaService } from '../prisma/prisma.service';
 import { OwnershipService } from '../authorization/ownership.service';
 import { AuthProfile } from '../auth/types/auth-profile';
@@ -42,7 +42,7 @@ export class ProductsService {
     });
 
     if (dup) {
-      throw new ConflictException('Barcode already exists');
+      throw new ConflictError('Barcode already exists');
     }
   }
 
@@ -73,7 +73,7 @@ export class ProductsService {
     });
 
     if (!product) {
-      throw new NotFoundException('Product not found');
+      throw new NotFoundError('Product not found');
     }
     return product;
   }
@@ -84,12 +84,12 @@ export class ProductsService {
 
     const brand = await this.brands.findInCompany(data.brandId, companyId);
     if (!brand) {
-      throw new BadRequestException('Invalid brand');
+      throw new InvalidInputError('Invalid brand');
     }
 
     const category = await this.categories.findActive(data.categoryId);
     if (!category) {
-      throw new BadRequestException('Invalid category');
+      throw new InvalidInputError('Invalid category');
     }
 
     await this.assertBarcodeAvailable(data.barcode); // barcode stays here — products' own table
@@ -129,13 +129,13 @@ export class ProductsService {
         product.companyId,
       );
       if (!brand) {
-        throw new BadRequestException('Invalid brand');
+        throw new InvalidInputError('Invalid brand');
       }
     }
     if (dto.categoryId !== undefined) {
       const category = await this.categories.findActive(dto.categoryId);
       if (!category) {
-        throw new BadRequestException('Invalid category');
+        throw new InvalidInputError('Invalid category');
       }
     }
     if (dto.barcode !== undefined) {
@@ -151,7 +151,7 @@ export class ProductsService {
       caller.roleCode === 'MANAGER' &&
       product.createdByProfileId !== caller.id
     ) {
-      throw new ForbiddenException('You can only delete products you created');
+      throw new NotAllowedError('You can only delete products you created');
     }
     return this.prisma.product.update({
       where: { id: id },
@@ -191,10 +191,10 @@ export class ProductsService {
   async confirmImage(caller: AuthProfile, id: string, dto: ConfirmImageDto) {
     const product = await this.findOneRaw(caller, id);
     if (!dto.key.startsWith(`products/${id}/`)) {
-      throw new BadRequestException('Key does not belong to this product');
+      throw new InvalidInputError('Key does not belong to this product');
     }
     if (!(await this.storage.objectExists(dto.key))) {
-      throw new BadRequestException('Uploaded object not found');
+      throw new InvalidInputError('Uploaded object not found');
     }
     if (product.imageUrl) {
       await this.storage.deleteObject(product.imageUrl);

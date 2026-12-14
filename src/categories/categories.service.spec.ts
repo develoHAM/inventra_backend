@@ -1,4 +1,3 @@
-import { NotFoundException } from '@nestjs/common';
 import { CategoriesService } from './categories.service';
 import { AuthProfile } from '../auth/types/auth-profile';
 import { ProfileStatus } from '../generated/prisma/enums';
@@ -57,7 +56,10 @@ describe('CategoriesService', () => {
 
   it('findOne throws 404 for an absent or deleted id', async () => {
     prisma.category.findFirst.mockResolvedValue(null);
-    await expect(service.findOne(999)).rejects.toThrow(NotFoundException);
+    await expect(service.findOne(999)).rejects.toMatchObject({
+      name: 'NotFoundError',
+      message: 'Category not found',
+    });
   });
 
   it('remove soft-deletes and stamps the deleter', async () => {
@@ -74,9 +76,12 @@ describe('CategoriesService', () => {
   it('update 404s an absent id before writing', async () => {
     prisma.category.findFirst.mockResolvedValue(null);
 
-    await expect(service.update(999, { name: 'x' } as any)).rejects.toThrow(
-      NotFoundException,
-    );
+    await expect(
+      service.update(999, { name: 'x' } as any),
+    ).rejects.toMatchObject({
+      name: 'NotFoundError',
+      message: 'Category not found',
+    });
     expect(prisma.category.update).not.toHaveBeenCalled();
   });
 });

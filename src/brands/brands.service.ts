@@ -1,8 +1,8 @@
+import { Injectable } from '@nestjs/common';
 import {
-  BadRequestException,
-  Injectable,
-  NotFoundException,
-} from '@nestjs/common';
+  InvalidInputError,
+  NotFoundError,
+} from '../common/errors/domain-errors';
 import { PrismaService } from '../prisma/prisma.service';
 import { OwnershipService } from '../authorization/ownership.service';
 import { AuthProfile } from '../auth/types/auth-profile';
@@ -53,7 +53,7 @@ export class BrandsService {
       },
     });
     if (!brand) {
-      throw new NotFoundException('Brand not found');
+      throw new NotFoundError('Brand not found');
     }
     return brand;
   }
@@ -134,10 +134,10 @@ export class BrandsService {
   async confirmLogo(caller: AuthProfile, id: number, dto: ConfirmUploadDto) {
     const brand = await this.findOneRaw(caller, id);
     if (!dto.key.startsWith(`brands/${id}/`)) {
-      throw new BadRequestException('Key does not belong to this brand');
+      throw new InvalidInputError('Key does not belong to this brand');
     }
     if (!(await this.storage.objectExists(dto.key))) {
-      throw new BadRequestException('Uploaded object not found');
+      throw new InvalidInputError('Uploaded object not found');
     }
     if (brand.logoUrl) {
       await this.storage.deleteObject(brand.logoUrl);

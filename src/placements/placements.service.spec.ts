@@ -1,8 +1,3 @@
-import {
-  BadRequestException,
-  ConflictException,
-  NotFoundException,
-} from '@nestjs/common';
 import { PlacementsService } from './placements.service';
 import { AuthProfile } from '../auth/types/auth-profile';
 import { ProfileStatus } from '../generated/prisma/enums';
@@ -82,7 +77,10 @@ describe('PlacementsService', () => {
       products.findInCompany.mockResolvedValue(null);
       await expect(
         service.create(owner, 'corner-1', { productId: 'bad' } as any),
-      ).rejects.toThrow(BadRequestException);
+      ).rejects.toMatchObject({
+        name: 'InvalidInputError',
+        message: 'Invalid product',
+      });
       expect(prisma.companyStoreProduct.create).not.toHaveBeenCalled();
     });
 
@@ -93,7 +91,10 @@ describe('PlacementsService', () => {
       });
       await expect(
         service.create(owner, 'corner-1', { productId: 'prod-1' } as any),
-      ).rejects.toThrow(ConflictException);
+      ).rejects.toMatchObject({
+        name: 'ConflictError',
+        message: 'Product already placed on this corner',
+      });
       expect(prisma.companyStoreProduct.create).not.toHaveBeenCalled();
     });
 
@@ -123,8 +124,8 @@ describe('PlacementsService', () => {
   describe('findOne', () => {
     it('404s a placement absent from this corner (scoped)', async () => {
       prisma.companyStoreProduct.findFirst.mockResolvedValue(null);
-      await expect(service.findOne(owner, 'corner-1', 9)).rejects.toThrow(
-        NotFoundException,
+      await expect(service.findOne(owner, 'corner-1', 9)).rejects.toMatchObject(
+        { name: 'NotFoundError', message: 'Placement not found' },
       );
       expect(prisma.companyStoreProduct.findFirst).toHaveBeenCalledWith({
         where: { id: 9, companyStoreId: 'corner-1', deletedAt: null },

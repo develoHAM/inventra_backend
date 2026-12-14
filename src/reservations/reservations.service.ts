@@ -1,8 +1,5 @@
-import {
-  ConflictException,
-  Injectable,
-  NotFoundException,
-} from '@nestjs/common';
+import { Injectable } from '@nestjs/common';
+import { ConflictError, NotFoundError } from '../common/errors/domain-errors';
 import {
   InventoryTransactionType,
   ReservationStatus,
@@ -29,7 +26,7 @@ export class ReservationsService {
       where: { id: placementId, companyStoreId: cornerId, deletedAt: null },
     });
     if (!placement) {
-      throw new NotFoundException('Placement not found');
+      throw new NotFoundError('Placement not found');
     }
     return placement;
   }
@@ -39,7 +36,7 @@ export class ReservationsService {
       where: { id: reservationId, companyStoreId: cornerId },
     });
     if (!reservation) {
-      throw new NotFoundException('Reservation not found');
+      throw new NotFoundError('Reservation not found');
     }
     return reservation;
   }
@@ -114,7 +111,7 @@ export class ReservationsService {
     await this.corners.assertWorksCorner(caller, cornerId);
     const reservation = await this.getReservation(cornerId, reservationId);
     if (reservation.status !== ReservationStatus.RESERVED) {
-      throw new ConflictException('Reservation is not active');
+      throw new ConflictError('Reservation is not active');
     }
 
     const { fulfilled, stockChanges } = await this.prisma.$transaction(
@@ -167,7 +164,7 @@ export class ReservationsService {
     await this.corners.assertWorksCorner(caller, cornerId);
     const reservation = await this.getReservation(cornerId, reservationId);
     if (reservation.status !== ReservationStatus.RESERVED) {
-      throw new ConflictException('Reservation is not active');
+      throw new ConflictError('Reservation is not active');
     }
 
     return this.prisma.$transaction(async (tx) => {

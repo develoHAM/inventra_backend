@@ -1,8 +1,3 @@
-import {
-  BadRequestException,
-  ConflictException,
-  NotFoundException,
-} from '@nestjs/common';
 import { AuditsService } from './audits.service';
 import { AuthProfile } from '../auth/types/auth-profile';
 import { ProfileStatus } from '../generated/prisma/enums';
@@ -140,15 +135,21 @@ describe('AuditsService', () => {
     prisma.companyStoreProduct.findMany.mockResolvedValue([{ id: 7 }]); // only 1 of 2
     await expect(
       service.create(owner, cornerId, createDto as any),
-    ).rejects.toThrow(BadRequestException);
+    ).rejects.toMatchObject({
+      name: 'InvalidInputError',
+      message: 'One or more items are not placements on this corner',
+    });
     expect(prisma.inventoryAudit.create).not.toHaveBeenCalled();
   });
 
   it('findOne 404s an absent audit', async () => {
     prisma.inventoryAudit.findFirst.mockResolvedValue(null);
-    await expect(service.findOne(owner, cornerId, auditId)).rejects.toThrow(
-      NotFoundException,
-    );
+    await expect(
+      service.findOne(owner, cornerId, auditId),
+    ).rejects.toMatchObject({
+      name: 'NotFoundError',
+      message: 'Audit not found',
+    });
   });
 
   it('update checks corner authority and swaps the item set while unapplied', async () => {
@@ -171,7 +172,10 @@ describe('AuditsService', () => {
     });
     await expect(
       service.update(owner, cornerId, auditId, { title: 'x' } as any),
-    ).rejects.toThrow(ConflictException);
+    ).rejects.toMatchObject({
+      name: 'ConflictError',
+      message: 'Audit already applied',
+    });
   });
 
   it('remove soft-deletes an unapplied audit', async () => {
@@ -214,8 +218,8 @@ describe('AuditsService', () => {
       ...unappliedAudit,
       appliedAt: new Date(),
     });
-    await expect(service.apply(owner, cornerId, auditId)).rejects.toThrow(
-      ConflictException,
+    await expect(service.apply(owner, cornerId, auditId)).rejects.toMatchObject(
+      { name: 'ConflictError', message: 'Audit already applied' },
     );
     expect(inventory.recordWithinTransaction).not.toHaveBeenCalled();
     expect(inventory.emitStockAlerts).not.toHaveBeenCalled();
@@ -373,7 +377,10 @@ describe('AuditsService', () => {
 
       await expect(
         service.exportAudit(owner, cornerId, auditId),
-      ).rejects.toThrow(NotFoundException);
+      ).rejects.toMatchObject({
+        name: 'NotFoundError',
+        message: 'Audit not found',
+      });
       expect(spreadsheet.toBuffer).not.toHaveBeenCalled();
     });
   });
@@ -458,26 +465,16 @@ describe('AuditsService', () => {
       resolvable();
       const createSpy = jest.spyOn(service, 'create');
 
-      expect.assertions(2);
-      try {
-        await service.importCreate(owner, cornerId, file('a.csv'));
-      } catch (thrown) {
-        const response = (thrown as BadRequestException).getResponse() as {
-          errors: { row: number; error: string }[];
-        };
-        expect(response.errors).toEqual(
-          expect.arrayContaining([
-            expect.objectContaining({
-              row: 2,
-              error: expect.stringContaining('Unknown barcode'),
-            }),
-            expect.objectContaining({
-              row: 3,
-              error: expect.stringContaining('Quantity'),
-            }),
-          ]),
-        );
-      }
+      await expect(
+        service.importCreate(owner, cornerId, file('a.csv')),
+      ).rejects.toMatchObject({
+        name: 'ImportFailedError',
+        message: 'Import failed',
+        errors: [
+          { row: 2, error: 'Unknown barcode "ZZZ"' },
+          { row: 3, error: 'Quantity must be an integer ≥ 0' },
+        ],
+      });
       expect(createSpy).not.toHaveBeenCalled();
     });
 
@@ -492,13 +489,19 @@ describe('AuditsService', () => {
 
       await expect(
         service.importUpdate(owner, cornerId, auditId, file('a.csv')),
-      ).rejects.toThrow(ConflictException);
+      ).rejects.toMatchObject({
+        name: 'ConflictError',
+        message: 'Audit already applied',
+      });
     });
 
     it('rejects a non-csv/xlsx extension (400)', async () => {
       await expect(
         service.importCreate(owner, cornerId, file('a.txt')),
-      ).rejects.toThrow(BadRequestException);
+      ).rejects.toMatchObject({
+        name: 'InvalidInputError',
+        message: 'File must be .csv or .xlsx',
+      });
     });
   });
 });

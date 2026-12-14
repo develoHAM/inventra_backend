@@ -1,4 +1,4 @@
-import { ConflictException, NotFoundException } from '@nestjs/common';
+import { ConflictError } from '../common/errors/domain-errors';
 import { ReservationsService } from './reservations.service';
 import { AuthProfile } from '../auth/types/auth-profile';
 import { ProfileStatus } from '../generated/prisma/enums';
@@ -129,7 +129,10 @@ describe('ReservationsService', () => {
     prisma.purchaseReservation.findFirst.mockResolvedValue(null);
     await expect(
       service.findOne(owner, cornerId, reservationId),
-    ).rejects.toThrow(NotFoundException);
+    ).rejects.toMatchObject({
+      name: 'NotFoundError',
+      message: 'Reservation not found',
+    });
   });
 
   it('fulfill releases the hold then sells, and marks FULFILLED', async () => {
@@ -186,7 +189,10 @@ describe('ReservationsService', () => {
     });
     await expect(
       service.fulfill(owner, cornerId, reservationId),
-    ).rejects.toThrow(ConflictException);
+    ).rejects.toMatchObject({
+      name: 'ConflictError',
+      message: 'Reservation is not active',
+    });
     expect(inventory.recordWithinTransaction).not.toHaveBeenCalled();
   });
 
@@ -197,7 +203,10 @@ describe('ReservationsService', () => {
     });
     await expect(
       service.cancel(owner, cornerId, reservationId, {} as any),
-    ).rejects.toThrow(ConflictException);
+    ).rejects.toMatchObject({
+      name: 'ConflictError',
+      message: 'Reservation is not active',
+    });
     expect(inventory.recordWithinTransaction).not.toHaveBeenCalled();
   });
 
@@ -235,7 +244,7 @@ describe('ReservationsService', () => {
 
     it('emits nothing when the transaction fails (e.g. not enough stock to hold)', async () => {
       inventory.recordWithinTransaction.mockRejectedValue(
-        new ConflictException('Insufficient stock'),
+        new ConflictError('Insufficient stock'),
       );
 
       await expect(
@@ -244,7 +253,10 @@ describe('ReservationsService', () => {
           reservedByName: 'Kim',
           reservedQuantity: 99,
         } as any),
-      ).rejects.toThrow(ConflictException);
+      ).rejects.toMatchObject({
+        name: 'ConflictError',
+        message: 'Insufficient stock',
+      });
       expect(inventory.emitStockAlerts).not.toHaveBeenCalled();
     });
   });

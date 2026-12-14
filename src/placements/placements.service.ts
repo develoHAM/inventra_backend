@@ -1,9 +1,9 @@
+import { Injectable } from '@nestjs/common';
 import {
-  BadRequestException,
-  ConflictException,
-  Injectable,
-  NotFoundException,
-} from '@nestjs/common';
+  ConflictError,
+  InvalidInputError,
+  NotFoundError,
+} from '../common/errors/domain-errors';
 import { PrismaService } from '../prisma/prisma.service';
 import { CornersService } from '../corners/corners.service';
 import { ProductsService } from '../products/products.service';
@@ -25,7 +25,7 @@ export class PlacementsService {
       include: { stock: true },
     });
     if (!placement) {
-      throw new NotFoundException('Placement not found');
+      throw new NotFoundError('Placement not found');
     }
     return placement;
   }
@@ -39,14 +39,14 @@ export class PlacementsService {
       corner.companyId,
     );
     if (!product) {
-      throw new BadRequestException('Invalid product');
+      throw new InvalidInputError('Invalid product');
     }
 
     const existing = await this.prisma.companyStoreProduct.findFirst({
       where: { productId: productId, companyStoreId: cornerId }, // includes soft-deleted
     });
     if (existing && !existing.deletedAt) {
-      throw new ConflictException('Product already placed on this corner');
+      throw new ConflictError('Product already placed on this corner');
     }
     if (existing) {
       return this.prisma.companyStoreProduct.update({

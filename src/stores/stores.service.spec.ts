@@ -1,4 +1,3 @@
-import { NotFoundException } from '@nestjs/common';
 import { StoresService } from './stores.service';
 import { AuthProfile } from '../auth/types/auth-profile';
 import { ProfileStatus } from '../generated/prisma/enums';
@@ -52,7 +51,10 @@ describe('StoresService', () => {
 
   it('findOne 404s an absent / deleted store and scopes to non-deleted', async () => {
     prisma.store.findFirst.mockResolvedValue(null);
-    await expect(service.findOne('s9')).rejects.toThrow(NotFoundException);
+    await expect(service.findOne('s9')).rejects.toMatchObject({
+      name: 'NotFoundError',
+      message: 'Store not found',
+    });
     expect(prisma.store.findFirst).toHaveBeenCalledWith({
       where: { id: 's9', deletedAt: null },
     });

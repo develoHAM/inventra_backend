@@ -1,8 +1,3 @@
-import {
-  BadRequestException,
-  ForbiddenException,
-  NotFoundException,
-} from '@nestjs/common';
 import { CornersService } from './corners.service';
 import { OwnershipService } from '../authorization/ownership.service';
 import type { AuthProfile } from '../auth/types/auth-profile';
@@ -135,7 +130,10 @@ describe('CornersService', () => {
       stores.findActive.mockResolvedValue(null);
       await expect(
         service.create(owner, { storeId: 'bad' } as any),
-      ).rejects.toThrow(BadRequestException);
+      ).rejects.toMatchObject({
+        name: 'InvalidInputError',
+        message: 'Invalid store',
+      });
       expect(prisma.companyStore.create).not.toHaveBeenCalled();
     });
 
@@ -166,9 +164,10 @@ describe('CornersService', () => {
     it('404s a cross-tenant / absent corner and scopes the lookup', async () => {
       prisma.companyStore.findFirst.mockResolvedValue(null);
 
-      await expect(service.findOne(owner, 'x')).rejects.toThrow(
-        NotFoundException,
-      );
+      await expect(service.findOne(owner, 'x')).rejects.toMatchObject({
+        name: 'NotFoundError',
+        message: 'Corner not found',
+      });
       expect(prisma.companyStore.findFirst).toHaveBeenCalledWith({
         where: { id: 'x', companyId: 'company-1', deletedAt: null },
       });
@@ -312,9 +311,10 @@ describe('CornersService', () => {
     it('404 when someone deleted it a moment ago: no assignment ended, nothing sent', async () => {
       tx.companyStore.updateMany.mockResolvedValue({ count: 0 });
 
-      await expect(service.remove(owner, 'corner-a')).rejects.toThrow(
-        new NotFoundException('Corner not found'),
-      );
+      await expect(service.remove(owner, 'corner-a')).rejects.toMatchObject({
+        name: 'NotFoundError',
+        message: 'Corner not found',
+      });
       expect(tx.profileBranch.updateManyAndReturn).not.toHaveBeenCalled();
       expect(history.record).not.toHaveBeenCalled();
       expect(eventEmitter.emit).not.toHaveBeenCalled();
@@ -323,18 +323,20 @@ describe('CornersService', () => {
     it('404 for a branch of another company, before any write', async () => {
       prisma.companyStore.findFirst.mockResolvedValue(null);
 
-      await expect(service.remove(owner, 'corner-x')).rejects.toThrow(
-        NotFoundException,
-      );
+      await expect(service.remove(owner, 'corner-x')).rejects.toMatchObject({
+        name: 'NotFoundError',
+        message: 'Corner not found',
+      });
       expect(prisma.$transaction).not.toHaveBeenCalled();
     });
   });
 
   describe('assertWorksCorner', () => {
     const cornerRow = (id: string) => ({ id: id, companyId: 'company-1' });
-    const NOT_YOURS = new ForbiddenException(
-      'You can only work in your own branches',
-    );
+    const NOT_YOURS = {
+      name: 'NotAllowedError',
+      message: 'You can only work in your own branches',
+    };
 
     it('lets a MANAGER through a branch they work in', async () => {
       prisma.companyStore.findFirst.mockResolvedValue(cornerRow('c1'));
@@ -345,16 +347,16 @@ describe('CornersService', () => {
 
     it('403s a MANAGER on a branch they do not work in', async () => {
       prisma.companyStore.findFirst.mockResolvedValue(cornerRow('c2'));
-      await expect(service.assertWorksCorner(manager, 'c2')).rejects.toThrow(
-        NOT_YOURS,
-      );
+      await expect(
+        service.assertWorksCorner(manager, 'c2'),
+      ).rejects.toMatchObject(NOT_YOURS);
     });
 
     it('403s a MANAGER who has no branch, on every branch', async () => {
       prisma.companyStore.findFirst.mockResolvedValue(cornerRow('c1'));
       await expect(
         service.assertWorksCorner({ ...manager, branchIds: [] }, 'c1'),
-      ).rejects.toThrow(NOT_YOURS);
+      ).rejects.toMatchObject(NOT_YOURS);
     });
 
     it('lets the STAFF member who works in the corner through', async () => {
@@ -366,9 +368,9 @@ describe('CornersService', () => {
 
     it('403s a STAFF member who does not work in the corner', async () => {
       prisma.companyStore.findFirst.mockResolvedValue(cornerRow('c2'));
-      await expect(service.assertWorksCorner(staff, 'c2')).rejects.toThrow(
-        NOT_YOURS,
-      );
+      await expect(
+        service.assertWorksCorner(staff, 'c2'),
+      ).rejects.toMatchObject(NOT_YOURS);
     });
 
     describe('someone in two branches (Review Focus 1)', () => {
@@ -393,7 +395,7 @@ describe('CornersService', () => {
         prisma.companyStore.findFirst.mockResolvedValue(cornerRow('c3'));
         await expect(
           service.assertWorksCorner(staffInTwoBranches, 'c3'),
-        ).rejects.toThrow(NOT_YOURS);
+        ).rejects.toMatchObject(NOT_YOURS);
       });
     });
 
@@ -412,9 +414,12 @@ describe('CornersService', () => {
 
     it('404s a cross-tenant / absent corner before any role check', async () => {
       prisma.companyStore.findFirst.mockResolvedValue(null);
-      await expect(service.assertWorksCorner(manager, 'c1')).rejects.toThrow(
-        NotFoundException,
-      );
+      await expect(
+        service.assertWorksCorner(manager, 'c1'),
+      ).rejects.toMatchObject({
+        name: 'NotFoundError',
+        message: 'Corner not found',
+      });
     });
   });
 
@@ -499,7 +504,11 @@ describe('CornersService', () => {
 
       await expect(
         service.listHistory(managerOfOtherBranch, 'c1', QUERY),
-      ).rejects.toThrow(ForbiddenException);
+      ).rejects.toMatchObject({
+        name: 'NotAllowedError',
+        message:
+          "Only the owners and this branch's managers can read its history",
+      });
       expect(history.page).not.toHaveBeenCalled();
     });
 
@@ -508,22 +517,33 @@ describe('CornersService', () => {
 
       await expect(
         service.listHistory(managerWithoutBranch, 'c1', QUERY),
-      ).rejects.toThrow(ForbiddenException);
+      ).rejects.toMatchObject({
+        name: 'NotAllowedError',
+        message:
+          "Only the owners and this branch's managers can read its history",
+      });
     });
 
     it("staff cannot read branch history, even their own branch's (403)", async () => {
-      await expect(service.listHistory(staff, 'c1', QUERY)).rejects.toThrow(
-        ForbiddenException,
-      );
+      await expect(
+        service.listHistory(staff, 'c1', QUERY),
+      ).rejects.toMatchObject({
+        name: 'NotAllowedError',
+        message:
+          "Only the owners and this branch's managers can read its history",
+      });
       expect(history.page).not.toHaveBeenCalled();
     });
 
     it('a branch outside the company, or deleted, is 404 before any role check', async () => {
       prisma.companyStore.findFirst.mockResolvedValue(null);
 
-      await expect(service.listHistory(staff, 'c1', QUERY)).rejects.toThrow(
-        NotFoundException,
-      );
+      await expect(
+        service.listHistory(staff, 'c1', QUERY),
+      ).rejects.toMatchObject({
+        name: 'NotFoundError',
+        message: 'Corner not found',
+      });
       expect(prisma.companyStore.findFirst).toHaveBeenCalledWith({
         where: { id: 'c1', companyId: 'company-1', deletedAt: null },
       });

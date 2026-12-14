@@ -1,9 +1,10 @@
+import { Injectable } from '@nestjs/common';
 import {
-  BadRequestException,
-  ConflictException,
-  Injectable,
-  NotFoundException,
-} from '@nestjs/common';
+  ConflictError,
+  ImportFailedError,
+  InvalidInputError,
+  NotFoundError,
+} from '../common/errors/domain-errors';
 import { InventoryService } from '../inventory/inventory.service';
 import { PrismaService } from '../prisma/prisma.service';
 import { CornersService } from '../corners/corners.service';
@@ -58,19 +59,19 @@ export class AuditsService {
     const ext = file.originalname.split('.').pop()?.toLowerCase();
     const format = ext === 'csv' ? 'csv' : ext === 'xlsx' ? 'xlsx' : null;
     if (!format) {
-      throw new BadRequestException('File must be .csv or .xlsx');
+      throw new InvalidInputError('File must be .csv or .xlsx');
     }
 
     const rows = await this.spreadsheet.parse(format, file.buffer);
     if (rows.length === 0) {
-      throw new BadRequestException('The file is empty');
+      throw new InvalidInputError('The file is empty');
     }
     if (rows[0].length !== this.AUDIT_EXPORT_COLUMNS.length) {
-      throw new BadRequestException('Unexpected column layout');
+      throw new InvalidInputError('Unexpected column layout');
     }
     const dataRows = rows.slice(1);
     if (dataRows.length === 0) {
-      throw new BadRequestException('The file has no data rows');
+      throw new InvalidInputError('The file has no data rows');
     }
 
     const titleIdx = this.auditColIndex('title');
@@ -184,10 +185,7 @@ export class AuditsService {
     });
 
     if (errors.length > 0) {
-      throw new BadRequestException({
-        message: 'Import failed',
-        errors: errors,
-      });
+      throw new ImportFailedError(errors);
     }
 
     const dto: CreateAuditDto = {
@@ -208,7 +206,7 @@ export class AuditsService {
     const placementIds = items.map((item) => item.companyStoreProductId);
     const uniquePlacementIds = new Set(placementIds);
     if (uniquePlacementIds.size !== placementIds.length) {
-      throw new BadRequestException('Duplicate product in audit items');
+      throw new InvalidInputError('Duplicate product in audit items');
     }
 
     const livePlacements = await this.prisma.companyStoreProduct.findMany({
@@ -220,7 +218,7 @@ export class AuditsService {
       select: { id: true },
     });
     if (livePlacements.length !== uniquePlacementIds.size) {
-      throw new BadRequestException(
+      throw new InvalidInputError(
         'One or more items are not placements on this corner',
       );
     }
@@ -232,7 +230,7 @@ export class AuditsService {
       include: { inventoryAuditItems: true },
     });
     if (!audit) {
-      throw new NotFoundException('Audit not found');
+      throw new NotFoundError('Audit not found');
     }
     return audit;
   }
@@ -295,7 +293,7 @@ export class AuditsService {
     await this.corners.assertWorksCorner(caller, cornerId);
     const audit = await this.getAudit(cornerId, auditId);
     if (audit.appliedAt) {
-      throw new ConflictException('Audit already applied');
+      throw new ConflictError('Audit already applied');
     }
     if (dto.items) {
       await this.validateItems(cornerId, dto.items);
@@ -346,7 +344,7 @@ export class AuditsService {
     await this.corners.assertWorksCorner(caller, cornerId);
     const audit = await this.getAudit(cornerId, auditId);
     if (audit.appliedAt) {
-      throw new ConflictException('Audit already applied');
+      throw new ConflictError('Audit already applied');
     }
     return this.prisma.inventoryAudit.update({
       where: { id_companyStoreId: { id: auditId, companyStoreId: cornerId } },
@@ -361,7 +359,7 @@ export class AuditsService {
     await this.corners.assertWorksCorner(caller, cornerId);
     const audit = await this.getAudit(cornerId, auditId);
     if (audit.appliedAt) {
-      throw new ConflictException('Audit already applied');
+      throw new ConflictError('Audit already applied');
     }
     await this.validateItems(cornerId, audit.inventoryAuditItems);
 
@@ -430,7 +428,7 @@ export class AuditsService {
       },
     });
     if (!audit) {
-      throw new NotFoundException('Audit not found');
+      throw new NotFoundError('Audit not found');
     }
 
     const rows = audit.inventoryAuditItems.map((item) => ({

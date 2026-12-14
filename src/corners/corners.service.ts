@@ -1,10 +1,10 @@
-import {
-  BadRequestException,
-  ForbiddenException,
-  Injectable,
-  NotFoundException,
-} from '@nestjs/common';
+import { Injectable } from '@nestjs/common';
 import { EventEmitter2 } from '@nestjs/event-emitter';
+import {
+  InvalidInputError,
+  NotAllowedError,
+  NotFoundError,
+} from '../common/errors/domain-errors';
 import { PrismaService } from '../prisma/prisma.service';
 import { Prisma } from '../generated/prisma/client';
 import { MembershipChangeReason } from '../generated/prisma/enums';
@@ -40,7 +40,7 @@ export class CornersService {
     const worksAcrossCompany =
       caller.roleCode === 'OWNER' || caller.roleCode === 'ADMIN';
     if (!worksAcrossCompany && !caller.branchIds.includes(cornerId)) {
-      throw new ForbiddenException('You can only work in your own branches');
+      throw new NotAllowedError('You can only work in your own branches');
     }
     return corner;
   }
@@ -51,7 +51,7 @@ export class CornersService {
 
     const store = await this.stores.findActive(data.storeId);
     if (!store) {
-      throw new BadRequestException('Invalid store');
+      throw new InvalidInputError('Invalid store');
     }
 
     return this.prisma.companyStore.create({
@@ -92,7 +92,7 @@ export class CornersService {
       },
     });
     if (!corner) {
-      throw new NotFoundException('Corner not found');
+      throw new NotFoundError('Corner not found');
     }
     return corner;
   }
@@ -112,7 +112,7 @@ export class CornersService {
     const managesThisBranch =
       caller.roleCode === 'MANAGER' && caller.branchIds.includes(corner.id);
     if (!isAdminOrOwner && !managesThisBranch) {
-      throw new ForbiddenException(
+      throw new NotAllowedError(
         "Only the owners and this branch's managers can read its history",
       );
     }
@@ -155,7 +155,7 @@ export class CornersService {
         data: { deletedAt: new Date(), deletedByProfileId: caller.id },
       });
       if (deleted.count === 0) {
-        throw new NotFoundException('Corner not found');
+        throw new NotFoundError('Corner not found');
       }
 
       // One statement ends the assignments AND reports exactly which it

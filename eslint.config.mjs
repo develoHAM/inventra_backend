@@ -36,4 +36,33 @@ export default tseslint.config(
       "prettier/prettier": ["error", { endOfLine: "auto" }],
     },
   },
+  {
+    // Only the edge (guards, param decorators, pipes, filters, controllers)
+    // may use Nest's HTTP exceptions and status codes.
+    files: ['src/**/*.ts'],
+    ignores: [
+      'src/**/*.spec.ts',
+      'src/**/*.guard.ts',
+      'src/**/*.decorator.ts',
+      'src/**/*.pipe.ts',
+      'src/**/*.filter.ts',
+      'src/**/*.controller.ts',
+      'src/main.ts',
+    ],
+    rules: {
+      'no-restricted-imports': [
+        'error',
+        {
+          patterns: [
+            {
+              group: ['@nestjs/common'],
+              importNamePattern: '^HttpStatus$|Exception$',
+              message:
+                'Services throw domain errors (src/common/errors/domain-errors.ts); DomainErrorFilter turns them into HTTP responses.',
+            },
+          ],
+        },
+      ],
+    },
+  },
 );

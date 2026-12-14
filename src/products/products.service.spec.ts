@@ -1,9 +1,3 @@
-import {
-  BadRequestException,
-  ConflictException,
-  ForbiddenException,
-  NotFoundException,
-} from '@nestjs/common';
 import { ProductsService } from './products.service';
 import { OwnershipService } from '../authorization/ownership.service';
 import { AuthProfile } from '../auth/types/auth-profile';
@@ -112,24 +106,33 @@ describe('ProductsService', () => {
 
     it('rejects an invalid brand with 400', async () => {
       brands.findInCompany.mockResolvedValue(null);
-      await expect(service.create(owner, { ...dto } as any)).rejects.toThrow(
-        BadRequestException,
-      );
+      await expect(
+        service.create(owner, { ...dto } as any),
+      ).rejects.toMatchObject({
+        name: 'InvalidInputError',
+        message: 'Invalid brand',
+      });
       expect(prisma.product.create).not.toHaveBeenCalled();
     });
 
     it('rejects a missing category with 400', async () => {
       categories.findActive.mockResolvedValue(null);
-      await expect(service.create(owner, { ...dto } as any)).rejects.toThrow(
-        BadRequestException,
-      );
+      await expect(
+        service.create(owner, { ...dto } as any),
+      ).rejects.toMatchObject({
+        name: 'InvalidInputError',
+        message: 'Invalid category',
+      });
     });
 
     it('rejects a duplicate barcode with 409', async () => {
       prisma.product.findFirst.mockResolvedValue({ id: 'existing' });
-      await expect(service.create(owner, { ...dto } as any)).rejects.toThrow(
-        ConflictException,
-      );
+      await expect(
+        service.create(owner, { ...dto } as any),
+      ).rejects.toMatchObject({
+        name: 'ConflictError',
+        message: 'Barcode already exists',
+      });
       expect(prisma.product.create).not.toHaveBeenCalled();
     });
 
@@ -161,9 +164,10 @@ describe('ProductsService', () => {
     it('404s a cross-tenant / absent product and scopes the lookup', async () => {
       prisma.product.findFirst.mockResolvedValue(null);
 
-      await expect(service.findOne(owner, 'x')).rejects.toThrow(
-        NotFoundException,
-      );
+      await expect(service.findOne(owner, 'x')).rejects.toMatchObject({
+        name: 'NotFoundError',
+        message: 'Product not found',
+      });
       expect(prisma.product.findFirst).toHaveBeenCalledWith({
         where: { id: 'x', companyId: 'company-1', deletedAt: null },
       });
@@ -180,7 +184,10 @@ describe('ProductsService', () => {
 
       await expect(
         service.update(owner, 'p1', { brandId: 99 } as any),
-      ).rejects.toThrow(BadRequestException);
+      ).rejects.toMatchObject({
+        name: 'InvalidInputError',
+        message: 'Invalid brand',
+      });
       expect(brands.findInCompany).toHaveBeenCalledWith(99, 'company-1');
       expect(prisma.product.update).not.toHaveBeenCalled();
     });
@@ -209,9 +216,10 @@ describe('ProductsService', () => {
         createdByProfileId: 'someone-else',
       });
 
-      await expect(service.remove(manager, 'p1')).rejects.toThrow(
-        ForbiddenException,
-      );
+      await expect(service.remove(manager, 'p1')).rejects.toMatchObject({
+        name: 'NotAllowedError',
+        message: 'You can only delete products you created',
+      });
       expect(prisma.product.update).not.toHaveBeenCalled();
     });
 
@@ -310,7 +318,10 @@ describe('ProductsService', () => {
         service.confirmImage(owner, productId, {
           key: 'products/other/x.jpg',
         } as any),
-      ).rejects.toThrow(BadRequestException);
+      ).rejects.toMatchObject({
+        name: 'InvalidInputError',
+        message: 'Key does not belong to this product',
+      });
       expect(storage.objectExists).not.toHaveBeenCalled();
     });
 
@@ -326,7 +337,10 @@ describe('ProductsService', () => {
         service.confirmImage(owner, productId, {
           key: `products/${productId}/x.jpg`,
         } as any),
-      ).rejects.toThrow(BadRequestException);
+      ).rejects.toMatchObject({
+        name: 'InvalidInputError',
+        message: 'Uploaded object not found',
+      });
       expect(prisma.product.update).not.toHaveBeenCalled();
     });
 
