@@ -9,7 +9,7 @@ Multi-tenant inventory-management SaaS (Korean concession-store model — compan
 
 ## How we work (please follow)
 - **Teaching-first.** I'm learning NestJS — explain the concepts and framework fundamentals as we build, the *why* not just the *what*.
-- **Per-task flow:** (1) teach the concepts → (2) give requirements → (3) provide full reference code → (4) **you (Claude) write the test files and run them**. **I write the production code**; you own the tests. I compare mine against your reference.
+- **Per-task flow:** (1) teach the concepts, and wait → (2) I say to apply it → (3) **you (Claude) write the tests first, then the production code**, and run them → (4) you explain the **production** diff file by file, one file per "next file", with links to the lines, **before anything is committed** (I follow along in Source Control); I ask questions and learn. You own the tests: I don't review them, only their results. A human runs `prisma migrate` and the e2e; then you commit and push.
 - **Phase workflow:** each phase goes brainstorm → spec → plan → per-task build (superpowers `brainstorming` → `writing-plans`, then execute task-by-task). Save the spec to `docs/superpowers/specs/`, the plan to `docs/superpowers/plans/`.
 - **Auto-commit at green checkpoints.** When tests are green / a task is complete, commit with a descriptive message **and push to `origin/main`** without being asked. Verify green first; never commit known-broken code; surface anomalies instead of blindly committing. End commit messages with `Co-Authored-By: Claude Opus 4.8 <noreply@anthropic.com>`.
 - **Phase-end:** offer the bilingual EN+KR Medium-style `/phase-blog` retrospective.
