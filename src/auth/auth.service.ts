@@ -1,9 +1,9 @@
+import { Injectable } from '@nestjs/common';
 import {
-  ConflictException,
-  Injectable,
-  NotFoundException,
-  UnauthorizedException,
-} from '@nestjs/common';
+  ConflictError,
+  NotFoundError,
+  UnauthenticatedError,
+} from '../common/errors/domain-errors';
 import { PrismaService } from '../prisma/prisma.service';
 import { PasswordService } from './password.service';
 import { TokenService } from './token.service';
@@ -123,7 +123,7 @@ export class AuthService {
         data: { updatedAt: new Date() },
       });
       if (locked.count === 0) {
-        throw new UnauthorizedException('Account cannot sign in'); // deleted meanwhile
+        throw new UnauthenticatedError('Account cannot sign in'); // deleted meanwhile
       }
       await confirm(transaction);
       return this.issueSessionFor(transaction, accountId, profile?.id ?? null);
@@ -240,7 +240,7 @@ export class AuthService {
     });
     if (inserted.count === 0) {
       // a brand-new account can't collide on (accountId, method): it's the other rule
-      throw new ConflictException(
+      throw new ConflictError(
         loginMethod.method === 'local'
           ? 'Email already registered'
           : 'This account is already registered',
@@ -264,10 +264,10 @@ export class AuthService {
       this.findPhoneOwner(phone),
     ]);
     if (emailTaken) {
-      throw new ConflictException('Email already registered');
+      throw new ConflictError('Email already registered');
     }
     if (phoneTaken) {
-      throw new ConflictException('Phone already registered');
+      throw new ConflictError('Phone already registered');
     }
 
     const passwordHash = await this.passwordHashFor(credentials); // outside: argon2 is slow
@@ -292,7 +292,7 @@ export class AuthService {
       // phone_claims decides: a sign-up or a number change claiming the
       // same number right now waits here, and only one of us gets it
       if (!(await this.accounts.claimPhone(transaction, newAccountId, phone))) {
-        throw new ConflictException('Phone already registered'); // taken meanwhile
+        throw new ConflictError('Phone already registered'); // taken meanwhile
       }
       await this.addFirstLoginMethod(transaction, newAccountId, loginMethod);
       return newAccountId;
@@ -313,7 +313,7 @@ export class AuthService {
     });
 
     if (!loginMethod?.passwordHash) {
-      throw new UnauthorizedException('Invalid credentials');
+      throw new UnauthenticatedError('Invalid credentials');
     }
 
     const valid = await this.passwordService.verify(
@@ -321,12 +321,12 @@ export class AuthService {
       password,
     );
     if (!valid) {
-      throw new UnauthorizedException('Invalid credentials');
+      throw new UnauthenticatedError('Invalid credentials');
     }
 
     const account = loginMethod.account;
     if (account.deletedAt) {
-      throw new UnauthorizedException('Account cannot sign in');
+      throw new UnauthenticatedError('Account cannot sign in');
     }
 
     // Which company opens: the last one used, if it can still be opened.
@@ -348,7 +348,7 @@ export class AuthService {
           where: { id: loginMethodId, passwordHash: verifiedHash },
         });
         if (unchanged === 0) {
-          throw new UnauthorizedException('Invalid credentials');
+          throw new UnauthenticatedError('Invalid credentials');
         }
       },
     );
@@ -365,7 +365,7 @@ export class AuthService {
     try {
       await this.tokenService.verifyRefresh(refreshToken);
     } catch {
-      throw new UnauthorizedException('Invalid refresh token');
+      throw new UnauthenticatedError('Invalid refresh token');
     }
 
     const tokenHash = this.tokenService.hashToken(refreshToken);
@@ -376,7 +376,7 @@ export class AuthService {
       },
     });
     if (!stored) {
-      throw new UnauthorizedException('Invalid refresh token');
+      throw new UnauthenticatedError('Invalid refresh token');
     }
 
     if (stored.revokedAt) {
@@ -389,15 +389,15 @@ export class AuthService {
         stored.revokedReason === RefreshTokenRevokedReason.ROTATED
       ) {
         await this.signOutAfterReuse(stored.accountId, stored.revokedAt);
-        throw new UnauthorizedException('Refresh token reuse detected');
+        throw new UnauthenticatedError('Refresh token reuse detected');
       }
       // Logged out, or signed out everywhere on purpose (a password reset,
       // a number change): that device just signs in again. Nobody else is
       // touched, so the session the person opened since survives.
-      throw new UnauthorizedException('Invalid refresh token');
+      throw new UnauthenticatedError('Invalid refresh token');
     }
     if (stored.account.deletedAt) {
-      throw new UnauthorizedException('Invalid refresh token');
+      throw new UnauthenticatedError('Invalid refresh token');
     }
     return stored;
   }
@@ -488,7 +488,7 @@ export class AuthService {
       },
     });
     if (rotated.count === 0) {
-      throw new UnauthorizedException('Invalid refresh token');
+      throw new UnauthenticatedError('Invalid refresh token');
     }
   }
 
@@ -535,7 +535,7 @@ export class AuthService {
         data: lockData,
       });
       if (locked.count === 0) {
-        throw new UnauthorizedException('Invalid refresh token'); // deleted meanwhile
+        throw new UnauthenticatedError('Invalid refresh token'); // deleted meanwhile
       }
       await this.revokeSession(transaction, session.tokenHash);
       return this.issueSessionFor(
@@ -558,7 +558,7 @@ export class AuthService {
   ): Promise<SessionResponse> {
     const session = await this.findLiveSession(dto.refreshToken);
     if (session.accountId !== account.accountId) {
-      throw new UnauthorizedException('Invalid refresh token'); // not the caller's session
+      throw new UnauthenticatedError('Invalid refresh token'); // not the caller's session
     }
 
     const profile = await this.accounts.findOpenableProfile(
@@ -567,7 +567,7 @@ export class AuthService {
     );
     // checked BEFORE anything is revoked: a wrong id leaves the session as it was
     if (!profile) {
-      throw new NotFoundException('Company profile not found');
+      throw new NotFoundError('Company profile not found');
     }
 
     // Only switching writes lastProfileId (a refresh that had to fall back

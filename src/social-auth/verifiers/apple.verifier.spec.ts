@@ -1,4 +1,4 @@
-import { Logger, UnauthorizedException } from '@nestjs/common';
+import { Logger } from '@nestjs/common';
 import {
   decodeProtectedHeader,
   exportPKCS8,
@@ -180,9 +180,9 @@ describe('AppleVerifier', () => {
         identityToken: await appleIdentityToken({ aud: 'com.other.app' }),
       };
 
-      await expect(
-        verifier.verify(credential, rawNonce),
-      ).rejects.toBeInstanceOf(UnauthorizedException);
+      await expect(verifier.verify(credential, rawNonce)).rejects.toMatchObject(
+        { name: 'UnauthenticatedError', message: 'Invalid social credential' },
+      );
     });
 
     it.each([
@@ -193,13 +193,19 @@ describe('AppleVerifier', () => {
 
       await expect(
         verifier.verify(credential, sentNonce),
-      ).rejects.toBeInstanceOf(UnauthorizedException);
+      ).rejects.toMatchObject({
+        name: 'UnauthenticatedError',
+        message: 'Invalid social credential',
+      });
     });
 
     it('a credential without identityToken → 401', async () => {
       await expect(
         verifier.verify({ idToken: 'wrong-field' }, rawNonce),
-      ).rejects.toBeInstanceOf(UnauthorizedException);
+      ).rejects.toMatchObject({
+        name: 'UnauthenticatedError',
+        message: 'Invalid social credential',
+      });
     });
   });
 

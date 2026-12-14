@@ -1,10 +1,10 @@
-import {
-  Logger,
-  ServiceUnavailableException,
-  UnauthorizedException,
-} from '@nestjs/common';
+import { Logger } from '@nestjs/common';
 import { errors, jwtVerify } from 'jose';
 import type { JWTPayload, JWTVerifyGetKey } from 'jose';
+import {
+  UnauthenticatedError,
+  UnavailableError,
+} from '../../common/errors/domain-errors';
 import { nonceClaimFor } from '../social-nonce.service';
 
 const logger = new Logger('SocialIdToken');
@@ -40,7 +40,7 @@ export async function verifyIdToken(
   },
 ): Promise<IdTokenPayload> {
   if (typeof idToken !== 'string' || idToken.length === 0) {
-    throw new UnauthorizedException('Invalid social credential');
+    throw new UnauthenticatedError('Invalid social credential');
   }
 
   let payload: JWTPayload;
@@ -54,16 +54,16 @@ export async function verifyIdToken(
     const reason = error instanceof Error ? error.message : String(error);
     if (TOKEN_FAULTS.some((fault) => error instanceof fault)) {
       logger.debug(`${expected.provider} ID token rejected: ${reason}`);
-      throw new UnauthorizedException('Invalid social credential');
+      throw new UnauthenticatedError('Invalid social credential');
     }
     logger.warn(`${expected.provider} keys unavailable: ${reason}`);
-    throw new ServiceUnavailableException(
+    throw new UnavailableError(
       `${expected.provider} could not be reached; try again`,
     );
   }
 
   if (typeof payload.sub !== 'string' || payload.sub.length === 0) {
-    throw new UnauthorizedException('Invalid social credential');
+    throw new UnauthenticatedError('Invalid social credential');
   }
   return payload as IdTokenPayload;
 }
@@ -87,6 +87,6 @@ export function checkNonce(
     return;
   }
   if (nonce === undefined || payload.nonce !== nonceClaimFor(nonce)) {
-    throw new UnauthorizedException('Invalid social credential');
+    throw new UnauthenticatedError('Invalid social credential');
   }
 }

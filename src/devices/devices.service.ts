@@ -1,10 +1,8 @@
+import { Inject, Injectable, Logger } from '@nestjs/common';
 import {
-  BadRequestException,
-  Inject,
-  Injectable,
-  Logger,
-  UnauthorizedException,
-} from '@nestjs/common';
+  InvalidInputError,
+  UnauthenticatedError,
+} from '../common/errors/domain-errors';
 import { PrismaService } from '../prisma/prisma.service';
 import { DevicePlatform } from '../generated/prisma/enums';
 import { PUSH_SENDER } from '../notifications/notifications.constants';
@@ -42,7 +40,7 @@ export class DevicesService {
       );
     }
     if (!isValid) {
-      throw new BadRequestException('Invalid device token');
+      throw new InvalidInputError('Invalid device token');
     }
 
     await this.prisma.$transaction(async (transaction) => {
@@ -60,7 +58,7 @@ export class DevicesService {
         (account.lastSignedOutAt !== null &&
           tokenIssuedAtMs < account.lastSignedOutAt.getTime())
       ) {
-        throw new UnauthorizedException();
+        throw new UnauthenticatedError();
       }
 
       await transaction.deviceToken.upsert({

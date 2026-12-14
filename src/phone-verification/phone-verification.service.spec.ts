@@ -1,10 +1,3 @@
-import {
-  BadRequestException,
-  ConflictException,
-  HttpException,
-  HttpStatus,
-  ServiceUnavailableException,
-} from '@nestjs/common';
 import { createHash, randomInt } from 'node:crypto';
 import { PhoneVerificationService } from './phone-verification.service';
 import { PhoneVerificationPurpose } from '../generated/prisma/enums';
@@ -128,9 +121,9 @@ describe('PhoneVerificationService', () => {
 
       const attempt = service.start(phone, PhoneVerificationPurpose.SIGNUP);
 
-      await expect(attempt).rejects.toBeInstanceOf(HttpException);
       await expect(attempt).rejects.toMatchObject({
-        status: HttpStatus.TOO_MANY_REQUESTS,
+        name: 'RateLimitedError',
+        message: 'Too many verifications for this phone today',
       });
       expect(prisma.phoneVerification.create).not.toHaveBeenCalled();
     });
@@ -143,9 +136,10 @@ describe('PhoneVerificationService', () => {
       async (purpose) => {
         prisma.account.findFirst.mockResolvedValue({ id: 'account-1' });
 
-        await expect(service.start(phone, purpose)).rejects.toThrow(
-          new ConflictException('Phone already registered'),
-        );
+        await expect(service.start(phone, purpose)).rejects.toMatchObject({
+          name: 'ConflictError',
+          message: 'Phone already registered',
+        });
         expect(prisma.account.findFirst).toHaveBeenCalledWith({
           where: { phone: phone, deletedAt: null },
           select: { id: true },
@@ -194,9 +188,10 @@ describe('PhoneVerificationService', () => {
     it('rejects an unknown, expired or already-verified id without spending a check', async () => {
       prisma.phoneVerification.findFirst.mockResolvedValue(null);
 
-      await expect(service.confirm('verification-1')).rejects.toThrow(
-        new BadRequestException('Invalid or expired verification'),
-      );
+      await expect(service.confirm('verification-1')).rejects.toMatchObject({
+        name: 'InvalidInputError',
+        message: 'Invalid or expired verification',
+      });
       expect(prisma.phoneVerification.updateMany).not.toHaveBeenCalled();
       expect(verifier.messageExists).not.toHaveBeenCalled();
     });
@@ -219,9 +214,9 @@ describe('PhoneVerificationService', () => {
 
       const attempt = service.confirm('verification-1');
 
-      await expect(attempt).rejects.toBeInstanceOf(HttpException);
       await expect(attempt).rejects.toMatchObject({
-        status: HttpStatus.TOO_MANY_REQUESTS,
+        name: 'RateLimitedError',
+        message: 'Too many checks; start a new verification',
       });
       expect(verifier.messageExists).not.toHaveBeenCalled();
     });
@@ -268,9 +263,10 @@ describe('PhoneVerificationService', () => {
         new Error('OCTOMO responded 500'),
       );
 
-      await expect(service.confirm('verification-1')).rejects.toThrow(
-        ServiceUnavailableException,
-      );
+      await expect(service.confirm('verification-1')).rejects.toMatchObject({
+        name: 'UnavailableError',
+        message: 'Could not check the message right now; try again',
+      });
       // the check was still spent; no token was issued
       expect(prisma.phoneVerification.updateMany).toHaveBeenCalledTimes(1);
     });
@@ -278,9 +274,10 @@ describe('PhoneVerificationService', () => {
     it('answers 400 "not received yet" when the text has not arrived', async () => {
       verifier.messageExists.mockResolvedValue(false);
 
-      await expect(service.confirm('verification-1')).rejects.toThrow(
-        new BadRequestException('Message not received yet'),
-      );
+      await expect(service.confirm('verification-1')).rejects.toMatchObject({
+        name: 'InvalidInputError',
+        message: 'Message not received yet',
+      });
       expect(prisma.phoneVerification.updateMany).toHaveBeenCalledTimes(1);
     });
 
@@ -320,9 +317,10 @@ describe('PhoneVerificationService', () => {
         .mockResolvedValueOnce({ count: 1 }) // check claimed
         .mockResolvedValueOnce({ count: 0 }); // someone else verified it first
 
-      await expect(service.confirm('verification-1')).rejects.toThrow(
-        new BadRequestException('Invalid or expired verification'),
-      );
+      await expect(service.confirm('verification-1')).rejects.toMatchObject({
+        name: 'InvalidInputError',
+        message: 'Invalid or expired verification',
+      });
     });
   });
 
@@ -377,9 +375,10 @@ describe('PhoneVerificationService', () => {
           phone: phone,
           purpose: PhoneVerificationPurpose.SIGNUP,
         }),
-      ).rejects.toThrow(
-        new BadRequestException('Invalid or expired verification token'),
-      );
+      ).rejects.toMatchObject({
+        name: 'InvalidInputError',
+        message: 'Invalid or expired verification token',
+      });
     });
   });
 });

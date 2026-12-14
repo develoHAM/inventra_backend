@@ -1,4 +1,5 @@
-import { BadRequestException, Injectable } from '@nestjs/common';
+import { Injectable } from '@nestjs/common';
+import { InvalidInputError } from '../../common/errors/domain-errors';
 import { PrismaService } from '../../prisma/prisma.service';
 import { PasswordService } from '../../auth/password.service';
 import { SocialAuthService } from '../social-auth.service';
@@ -29,7 +30,7 @@ export class OwnerProofService {
         select: { passwordHash: true },
       });
       if (!passwordLogin?.passwordHash) {
-        throw new BadRequestException(
+        throw new InvalidInputError(
           'This account has no password; use one of its social logins',
         );
       }
@@ -39,7 +40,7 @@ export class OwnerProofService {
           proof.password,
         ))
       ) {
-        throw new BadRequestException('Password is incorrect');
+        throw new InvalidInputError('Password is incorrect');
       }
       return;
     }
@@ -58,7 +59,7 @@ export class OwnerProofService {
       select: { id: true },
     });
     if (!ownLogin) {
-      throw new BadRequestException(
+      throw new InvalidInputError(
         "This sign-in doesn't belong to this account",
       );
     }

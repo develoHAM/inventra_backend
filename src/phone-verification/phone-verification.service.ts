@@ -1,12 +1,10 @@
+import { Inject, Injectable } from '@nestjs/common';
 import {
-  BadRequestException,
-  ConflictException,
-  HttpException,
-  HttpStatus,
-  Inject,
-  Injectable,
-  ServiceUnavailableException,
-} from '@nestjs/common';
+  ConflictError,
+  InvalidInputError,
+  RateLimitedError,
+  UnavailableError,
+} from '../common/errors/domain-errors';
 import { PrismaService } from '../prisma/prisma.service';
 import {
   CODE_TTL_SECONDS,
@@ -51,10 +49,7 @@ export class PhoneVerificationService {
       },
     });
     if (startedToday >= DAILY_START_LIMIT) {
-      throw new HttpException(
-        'Too many verifications for this phone today',
-        HttpStatus.TOO_MANY_REQUESTS,
-      );
+      throw new RateLimitedError('Too many verifications for this phone today');
     }
 
     // ② Signup and a number change need a phone no live account has: fail
@@ -71,7 +66,7 @@ export class PhoneVerificationService {
         select: { id: true },
       });
       if (owner) {
-        throw new ConflictException('Phone already registered');
+        throw new ConflictError('Phone already registered');
       }
     }
 
@@ -111,7 +106,7 @@ export class PhoneVerificationService {
       },
     });
     if (!verification) {
-      throw new BadRequestException('Invalid or expired verification');
+      throw new InvalidInputError('Invalid or expired verification');
     }
 
     // ② Each check costs an OCTOMO call: claim one first, in ONE conditional
@@ -126,10 +121,7 @@ export class PhoneVerificationService {
       },
     });
     if (claimed.count === 0) {
-      throw new HttpException(
-        'Too many checks; start a new verification',
-        HttpStatus.TOO_MANY_REQUESTS,
-      );
+      throw new RateLimitedError('Too many checks; start a new verification');
     }
 
     // ③ Only texts sent since this verification started may count.
@@ -147,12 +139,12 @@ export class PhoneVerificationService {
         withinMinutes,
       );
     } catch (error) {
-      throw new ServiceUnavailableException(
+      throw new UnavailableError(
         'Could not check the message right now; try again',
       );
     }
     if (!received) {
-      throw new BadRequestException('Message not received yet');
+      throw new InvalidInputError('Message not received yet');
     }
 
     // ⑤ Issue the token — conditionally, so two parallel successful confirms
@@ -167,7 +159,7 @@ export class PhoneVerificationService {
       },
     });
     if (issued.count === 0) {
-      throw new BadRequestException('Invalid or expired verification');
+      throw new InvalidInputError('Invalid or expired verification');
     }
 
     return {
@@ -196,7 +188,7 @@ export class PhoneVerificationService {
       data: { consumedAt: now },
     });
     if (consumed.count !== 1) {
-      throw new BadRequestException('Invalid or expired verification token');
+      throw new InvalidInputError('Invalid or expired verification token');
     }
   }
 

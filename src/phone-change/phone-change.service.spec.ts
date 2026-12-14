@@ -1,9 +1,5 @@
-import {
-  BadRequestException,
-  ConflictException,
-  UnauthorizedException,
-} from '@nestjs/common';
 import type { EventEmitter2 } from '@nestjs/event-emitter';
+import { InvalidInputError } from '../common/errors/domain-errors';
 import { PhoneChangeService } from './phone-change.service';
 import type { PrismaService } from '../prisma/prisma.service';
 import type { OwnerProofService } from '../social-auth/owner-proof/owner-proof.service';
@@ -162,12 +158,15 @@ describe('PhoneChangeService', () => {
 
   it('a failed proof → its 400: no transaction, nothing spent, no event, no session', async () => {
     ownerProof.prove.mockRejectedValue(
-      new BadRequestException('Password is incorrect'),
+      new InvalidInputError('Password is incorrect'),
     );
 
     await expect(
       service.changePhone(kim, dto, tokenIssuedAtMs),
-    ).rejects.toThrow(new BadRequestException('Password is incorrect'));
+    ).rejects.toMatchObject({
+      name: 'InvalidInputError',
+      message: 'Password is incorrect',
+    });
     expect(prisma.$transaction).not.toHaveBeenCalled();
     expect(phoneVerification.consume).not.toHaveBeenCalled();
     expect(eventEmitter.emit).not.toHaveBeenCalled();
@@ -191,7 +190,7 @@ describe('PhoneChangeService', () => {
 
     await expect(
       service.changePhone(kim, dto, tokenIssuedAtMs),
-    ).rejects.toBeInstanceOf(UnauthorizedException);
+    ).rejects.toMatchObject({ name: 'UnauthenticatedError', message: '' });
     expect(timeline).toEqual(['prove', 'lock account']);
     expect(phoneVerification.consume).not.toHaveBeenCalled();
     expect(eventEmitter.emit).not.toHaveBeenCalled();
@@ -213,7 +212,7 @@ describe('PhoneChangeService', () => {
 
     await expect(
       service.changePhone(kim, dto, tokenIssuedAtMs),
-    ).rejects.toBeInstanceOf(UnauthorizedException);
+    ).rejects.toMatchObject({ name: 'UnauthenticatedError', message: '' });
     expect(timeline).toEqual(['prove', 'lock account']);
     expect(eventEmitter.emit).not.toHaveBeenCalled();
   });
@@ -223,9 +222,10 @@ describe('PhoneChangeService', () => {
 
     await expect(
       service.changePhone(kim, dto, tokenIssuedAtMs),
-    ).rejects.toThrow(
-      new BadRequestException('This is already your phone number'),
-    );
+    ).rejects.toMatchObject({
+      name: 'InvalidInputError',
+      message: 'This is already your phone number',
+    });
     expect(phoneVerification.consume).not.toHaveBeenCalled();
     expect(accounts.claimPhone).not.toHaveBeenCalled();
   });
@@ -242,12 +242,15 @@ describe('PhoneChangeService', () => {
 
   it('a bad phone proof (another number or purpose, used, expired) → its 400; nothing claimed or written', async () => {
     phoneVerification.consume.mockRejectedValue(
-      new BadRequestException('Invalid or expired verification token'),
+      new InvalidInputError('Invalid or expired verification token'),
     );
 
     await expect(
       service.changePhone(kim, dto, tokenIssuedAtMs),
-    ).rejects.toThrow(BadRequestException);
+    ).rejects.toMatchObject({
+      name: 'InvalidInputError',
+      message: 'Invalid or expired verification token',
+    });
     expect(accounts.claimPhone).not.toHaveBeenCalled();
     expect(tx.account.update).not.toHaveBeenCalled();
     expect(eventEmitter.emit).not.toHaveBeenCalled();
@@ -268,14 +271,20 @@ describe('PhoneChangeService', () => {
 
     await expect(
       service.changePhone(kim, dto, tokenIssuedAtMs),
-    ).rejects.toThrow(new ConflictException('Phone already registered'));
+    ).rejects.toMatchObject({
+      name: 'ConflictError',
+      message: 'Phone already registered',
+    });
     expect(accounts.releasePhone).not.toHaveBeenCalled();
     expect(tx.account.update).not.toHaveBeenCalled();
     expect(tx.refreshToken.updateMany).not.toHaveBeenCalled();
     expect(tx.deviceToken.deleteMany).not.toHaveBeenCalled();
-    await expect(prisma.$transaction.mock.results[0].value).rejects.toThrow(
-      ConflictException,
-    );
+    await expect(
+      prisma.$transaction.mock.results[0].value,
+    ).rejects.toMatchObject({
+      name: 'ConflictError',
+      message: 'Phone already registered',
+    });
     expect(eventEmitter.emit).not.toHaveBeenCalled();
     expect(auth.startSession).not.toHaveBeenCalled();
   });

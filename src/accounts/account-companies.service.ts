@@ -1,15 +1,13 @@
-import {
-  ConflictException,
-  ForbiddenException,
-  HttpException,
-  HttpStatus,
-  Injectable,
-  Logger,
-  NotFoundException,
-  UnauthorizedException,
-} from '@nestjs/common';
+import { Injectable, Logger } from '@nestjs/common';
 import { EventEmitter2 } from '@nestjs/event-emitter';
 import { randomUUID } from 'node:crypto';
+import {
+  ConflictError,
+  NotAllowedError,
+  NotFoundError,
+  RateLimitedError,
+  UnauthenticatedError,
+} from '../common/errors/domain-errors';
 import { PrismaService } from '../prisma/prisma.service';
 import { Prisma } from '../generated/prisma/client';
 import {
@@ -82,9 +80,8 @@ export class AccountCompaniesService {
       },
     });
     if (recentFailures >= JOIN_ATTEMPT_LIMIT) {
-      throw new HttpException(
+      throw new RateLimitedError(
         'Too many invite code attempts; try again later',
-        HttpStatus.TOO_MANY_REQUESTS,
       );
     }
 
@@ -98,7 +95,7 @@ export class AccountCompaniesService {
       await this.prisma.companyJoinAttempt.create({
         data: { accountId: accountId },
       });
-      throw new NotFoundException('Invalid join code');
+      throw new NotFoundError('Invalid join code');
     }
 
     // ③ The proof (if sent) and the profile, together: only now does a
@@ -112,7 +109,7 @@ export class AccountCompaniesService {
         data: { updatedAt: new Date() },
       });
       if (locked.count === 0) {
-        throw new UnauthorizedException(); // deleted since the guard let this request in
+        throw new UnauthenticatedError(); // deleted since the guard let this request in
       }
       const contactEmail = await this.spendContactEmailProof(transaction, dto);
       // One current profile per account per company: the partial unique
@@ -140,7 +137,7 @@ export class AccountCompaniesService {
       });
       if (!inserted) {
         // thrown inside, so a proof sent with a refused join stays unspent
-        throw new ConflictException(
+        throw new ConflictError(
           'You already belong to or are waiting for this company',
         );
       }
@@ -245,7 +242,7 @@ export class AccountCompaniesService {
         data: { updatedAt: new Date() },
       });
       if (locked.count === 0) {
-        throw new UnauthorizedException(); // deleted since the guard let this request in
+        throw new UnauthenticatedError(); // deleted since the guard let this request in
       }
       const waiting = await transaction.profile.count({
         where: {
@@ -256,7 +253,7 @@ export class AccountCompaniesService {
         },
       });
       if (waiting > 0) {
-        throw new ConflictException(
+        throw new ConflictError(
           'You already have a company waiting for approval',
         );
       }
@@ -294,7 +291,7 @@ export class AccountCompaniesService {
         select: { id: true },
       });
       if (!company) {
-        throw new ConflictException('Tax ID already registered');
+        throw new ConflictError('Tax ID already registered');
       }
 
       // ③ Close the loop: the owner profile now belongs to its company.
@@ -341,7 +338,7 @@ export class AccountCompaniesService {
   /** The platform admin runs the platform; it never joins or owns a company. */
   private async refuseThePlatformAdmin(accountId: string): Promise<void> {
     if (await this.accounts.isPlatformAdmin(accountId)) {
-      throw new ForbiddenException(
+      throw new NotAllowedError(
         'The platform admin cannot join or create companies',
       );
     }

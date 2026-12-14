@@ -1,4 +1,4 @@
-import { Logger, UnauthorizedException } from '@nestjs/common';
+import { Logger } from '@nestjs/common';
 import {
   GOOGLE_REVOKE_URL,
   GOOGLE_TOKEN_URL,
@@ -115,9 +115,9 @@ describe('GoogleVerifier', () => {
         aud: 'other-app.apps.googleusercontent.com',
       });
 
-      await expect(
-        verifier.verify({ idToken: idToken }),
-      ).rejects.toBeInstanceOf(UnauthorizedException);
+      await expect(verifier.verify({ idToken: idToken })).rejects.toMatchObject(
+        { name: 'UnauthenticatedError', message: 'Invalid social credential' },
+      );
     });
 
     describe('nonce (optional for Google)', () => {
@@ -149,7 +149,10 @@ describe('GoogleVerifier', () => {
 
           await expect(
             verifier.verify({ idToken: idToken }, sent),
-          ).rejects.toBeInstanceOf(UnauthorizedException);
+          ).rejects.toMatchObject({
+            name: 'UnauthenticatedError',
+            message: 'Invalid social credential',
+          });
         },
       );
     });

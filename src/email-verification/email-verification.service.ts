@@ -1,11 +1,4 @@
-import {
-  BadRequestException,
-  ConflictException,
-  HttpException,
-  HttpStatus,
-  Injectable,
-  ServiceUnavailableException,
-} from '@nestjs/common';
+import { Injectable } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import {
   createHash,
@@ -14,6 +7,12 @@ import {
   randomInt,
   timingSafeEqual,
 } from 'node:crypto';
+import {
+  ConflictError,
+  InvalidInputError,
+  RateLimitedError,
+  UnavailableError,
+} from '../common/errors/domain-errors';
 import { Env } from '../config/env.schema';
 import { PrismaService } from '../prisma/prisma.service';
 import { Prisma } from '../generated/prisma/client';
@@ -68,7 +67,7 @@ export class EmailVerificationService {
         select: { id: true },
       });
       if (existingLogin) {
-        throw new ConflictException('Email already registered');
+        throw new ConflictError('Email already registered');
       }
     }
 
@@ -85,13 +84,9 @@ export class EmailVerificationService {
       : 0;
     if (cooldownLeftMs > 0) {
       // retryAfterSeconds lets the app show "resend available in N s"
-      throw new HttpException(
-        {
-          statusCode: HttpStatus.TOO_MANY_REQUESTS,
-          message: 'Please wait before requesting another code',
-          retryAfterSeconds: Math.ceil(cooldownLeftMs / 1000),
-        },
-        HttpStatus.TOO_MANY_REQUESTS,
+      throw new RateLimitedError(
+        'Please wait before requesting another code',
+        Math.ceil(cooldownLeftMs / 1000),
       );
     }
     // The daily cap protects the inbox, so it counts every purpose.
@@ -102,9 +97,8 @@ export class EmailVerificationService {
       },
     });
     if (sentToday >= DAILY_EMAIL_CODE_LIMIT) {
-      throw new HttpException(
+      throw new RateLimitedError(
         'Too many codes requested for this address today',
-        HttpStatus.TOO_MANY_REQUESTS,
       );
     }
 
@@ -149,7 +143,7 @@ export class EmailVerificationService {
       orderBy: { createdAt: 'desc' },
     });
     if (!verification) {
-      throw new BadRequestException('Invalid or expired code');
+      throw new InvalidInputError('Invalid or expired code');
     }
 
     // Claim an attempt BEFORE comparing, in one conditional write, so
@@ -162,7 +156,7 @@ export class EmailVerificationService {
       data: { attempts: { increment: 1 } },
     });
     if (claimed.count === 0) {
-      throw new BadRequestException('Too many attempts; request a new code');
+      throw new InvalidInputError('Too many attempts; request a new code');
     }
 
     // Constant-time comparison of the two HMACs (both 32 bytes).
@@ -171,7 +165,7 @@ export class EmailVerificationService {
       Buffer.from(this.hashCode(code), 'hex'),
     );
     if (!matches) {
-      throw new BadRequestException('Invalid or expired code');
+      throw new InvalidInputError('Invalid or expired code');
     }
 
     // Issue the token conditionally: two parallel correct guesses can't both mint one.
@@ -187,7 +181,7 @@ export class EmailVerificationService {
       },
     });
     if (issued.count === 0) {
-      throw new BadRequestException('Invalid or expired code');
+      throw new InvalidInputError('Invalid or expired code');
     }
 
     return {
@@ -217,7 +211,7 @@ export class EmailVerificationService {
       data: { consumedAt: now },
     });
     if (consumed.count !== 1) {
-      throw new BadRequestException('Invalid or expired email verification');
+      throw new InvalidInputError('Invalid or expired email verification');
     }
   }
 
@@ -246,7 +240,7 @@ export class EmailVerificationService {
         redactedBody: template('******').body,
       });
     } catch {
-      throw new ServiceUnavailableException(
+      throw new UnavailableError(
         'Could not send the verification email; try again',
       );
     }

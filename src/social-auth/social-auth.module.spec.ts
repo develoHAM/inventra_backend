@@ -1,4 +1,4 @@
-import { Module, UnauthorizedException } from '@nestjs/common';
+import { Module } from '@nestjs/common';
 import { AuthService } from '../auth/auth.service';
 import { NotificationsModule } from '../notifications/notifications.module';
 import { NotificationsService } from '../notifications/notifications.service';
@@ -62,7 +62,10 @@ describe('buildSocialVerifiers', () => {
       ).resolves.toMatchObject({ providerUserId: 'google-profile-1' });
       await expect(
         verifiers.apple.verify({ token: 'google-token-1' }),
-      ).rejects.toBeInstanceOf(UnauthorizedException);
+      ).rejects.toMatchObject({
+        name: 'UnauthenticatedError',
+        message: 'Invalid social credential',
+      });
     });
   });
 

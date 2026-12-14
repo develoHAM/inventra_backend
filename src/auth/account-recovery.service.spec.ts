@@ -1,8 +1,4 @@
-import {
-  BadRequestException,
-  HttpStatus,
-  NotFoundException,
-} from '@nestjs/common';
+import { InvalidInputError } from '../common/errors/domain-errors';
 import { AccountRecoveryService } from './account-recovery.service';
 import type { EmailVerificationService } from '../email-verification/email-verification.service';
 import {
@@ -128,9 +124,10 @@ describe('AccountRecoveryService', () => {
     it('no live account on the number → 404, no alert', async () => {
       prisma.account.findFirst.mockResolvedValue(null);
 
-      await expect(service.findEmail(phone)).rejects.toThrow(
-        new NotFoundException('No account uses this phone'),
-      );
+      await expect(service.findEmail(phone)).rejects.toMatchObject({
+        name: 'NotFoundError',
+        message: 'No account uses this phone',
+      });
       expect(eventEmitter.emit).not.toHaveBeenCalled();
     });
 
@@ -162,7 +159,7 @@ describe('AccountRecoveryService', () => {
       prisma.emailLookup.count.mockResolvedValue(5);
 
       await expect(service.findEmail(phone)).rejects.toMatchObject({
-        status: HttpStatus.TOO_MANY_REQUESTS,
+        name: 'RateLimitedError',
         message: 'Too many lookups for this phone today',
       });
       expect(prisma.emailLookup.create).not.toHaveBeenCalled();
@@ -228,16 +225,20 @@ describe('AccountRecoveryService', () => {
     it('the password login vanished meanwhile (unlinked before our lock) → the same generic 400, rolled back: no lock or sign-out left behind', async () => {
       tx.accountLoginMethod.updateMany.mockResolvedValue({ count: 0 });
 
-      await expect(service.resetPassword(input)).rejects.toThrow(
-        new BadRequestException('Invalid or expired email verification'),
-      );
+      await expect(service.resetPassword(input)).rejects.toMatchObject({
+        name: 'InvalidInputError',
+        message: 'Invalid or expired email verification',
+      });
       expect(tx.refreshToken.updateMany).not.toHaveBeenCalled();
       expect(tx.deviceToken.deleteMany).not.toHaveBeenCalled();
       expect(eventEmitter.emit).not.toHaveBeenCalled();
       // thrown inside: the account lock's writes roll back with everything
-      await expect(prisma.$transaction.mock.results[0].value).rejects.toThrow(
-        BadRequestException,
-      );
+      await expect(
+        prisma.$transaction.mock.results[0].value,
+      ).rejects.toMatchObject({
+        name: 'InvalidInputError',
+        message: 'Invalid or expired email verification',
+      });
     });
 
     it('revokes every active refresh token of that account (all devices logged out)', async () => {
@@ -317,9 +318,10 @@ describe('AccountRecoveryService', () => {
       tx.account.updateMany.mockResolvedValue({ count: 0 });
       // (the sign-out moment isn't recorded either: see below)
 
-      await expect(service.resetPassword(input)).rejects.toThrow(
-        new BadRequestException('Invalid or expired email verification'),
-      );
+      await expect(service.resetPassword(input)).rejects.toMatchObject({
+        name: 'InvalidInputError',
+        message: 'Invalid or expired email verification',
+      });
       expect(tx.accountLoginMethod.updateMany).not.toHaveBeenCalled();
       expect(tx.refreshToken.updateMany).not.toHaveBeenCalled();
       expect(tx.deviceToken.deleteMany).not.toHaveBeenCalled();
@@ -345,9 +347,10 @@ describe('AccountRecoveryService', () => {
     it('no proven password login with that email → one generic 400, nothing changed, the proof spent', async () => {
       tx.accountLoginMethod.findFirst.mockResolvedValue(null);
 
-      await expect(service.resetPassword(input)).rejects.toThrow(
-        new BadRequestException('Invalid or expired email verification'),
-      );
+      await expect(service.resetPassword(input)).rejects.toMatchObject({
+        name: 'InvalidInputError',
+        message: 'Invalid or expired email verification',
+      });
       expect(tx.accountLoginMethod.updateMany).not.toHaveBeenCalled();
       expect(tx.refreshToken.updateMany).not.toHaveBeenCalled();
       expect(tx.deviceToken.deleteMany).not.toHaveBeenCalled();
@@ -361,12 +364,13 @@ describe('AccountRecoveryService', () => {
 
     it('an invalid proof (another purpose, reused, expired) → its 400, nothing looked up or changed', async () => {
       emailVerification.consume.mockRejectedValue(
-        new BadRequestException('Invalid or expired email verification'),
+        new InvalidInputError('Invalid or expired email verification'),
       );
 
-      await expect(service.resetPassword(input)).rejects.toThrow(
-        BadRequestException,
-      );
+      await expect(service.resetPassword(input)).rejects.toMatchObject({
+        name: 'InvalidInputError',
+        message: 'Invalid or expired email verification',
+      });
       expect(tx.accountLoginMethod.findFirst).not.toHaveBeenCalled();
       expect(tx.accountLoginMethod.updateMany).not.toHaveBeenCalled();
       expect(eventEmitter.emit).not.toHaveBeenCalled();

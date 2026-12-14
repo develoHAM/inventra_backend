@@ -1,4 +1,5 @@
-import { Injectable, UnauthorizedException } from '@nestjs/common';
+import { Injectable } from '@nestjs/common';
+import { UnauthenticatedError } from '../../common/errors/domain-errors';
 import type {
   SocialIdentity,
   SocialIdentityVerifier,
@@ -33,7 +34,7 @@ export class FakeSocialVerifier {
             ? this.identities.get(credential.token)
             : undefined;
         if (!identity || identity.provider !== provider) {
-          throw new UnauthorizedException('Invalid social credential');
+          throw new UnauthenticatedError('Invalid social credential');
         }
         return { ...identity };
       },

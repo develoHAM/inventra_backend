@@ -1,8 +1,4 @@
-import {
-  Logger,
-  ServiceUnavailableException,
-  UnauthorizedException,
-} from '@nestjs/common';
+import { Logger } from '@nestjs/common';
 import { SignJWT, errors } from 'jose';
 import type { JWTVerifyGetKey } from 'jose';
 import { checkNonce, claimIsTrue, verifyIdToken } from './id-token';
@@ -67,7 +63,10 @@ describe('verifyIdToken', () => {
 
       await expect(
         verifyIdToken(idToken, provider.keySet, expected),
-      ).rejects.toThrow(new UnauthorizedException('Invalid social credential'));
+      ).rejects.toMatchObject({
+        name: 'UnauthenticatedError',
+        message: 'Invalid social credential',
+      });
     });
 
     it('signed by a different key claiming the provider’s kid (forged)', async () => {
@@ -76,7 +75,10 @@ describe('verifyIdToken', () => {
 
       await expect(
         verifyIdToken(idToken, provider.keySet, expected),
-      ).rejects.toBeInstanceOf(UnauthorizedException);
+      ).rejects.toMatchObject({
+        name: 'UnauthenticatedError',
+        message: 'Invalid social credential',
+      });
     });
 
     it('signed with a key id the provider never published', async () => {
@@ -84,7 +86,10 @@ describe('verifyIdToken', () => {
 
       await expect(
         verifyIdToken(idToken, provider.keySet, expected),
-      ).rejects.toBeInstanceOf(UnauthorizedException);
+      ).rejects.toMatchObject({
+        name: 'UnauthenticatedError',
+        message: 'Invalid social credential',
+      });
     });
 
     it('HS256 with a guessed secret (algorithm confusion) is refused', async () => {
@@ -95,7 +100,10 @@ describe('verifyIdToken', () => {
 
       await expect(
         verifyIdToken(idToken, provider.keySet, expected),
-      ).rejects.toBeInstanceOf(UnauthorizedException);
+      ).rejects.toMatchObject({
+        name: 'UnauthenticatedError',
+        message: 'Invalid social credential',
+      });
     });
 
     it.each([
@@ -106,7 +114,10 @@ describe('verifyIdToken', () => {
     ])('%s', async (_label, idToken) => {
       await expect(
         verifyIdToken(idToken, provider.keySet, expected),
-      ).rejects.toBeInstanceOf(UnauthorizedException);
+      ).rejects.toMatchObject({
+        name: 'UnauthenticatedError',
+        message: 'Invalid social credential',
+      });
     });
   });
 
@@ -126,11 +137,10 @@ describe('verifyIdToken', () => {
 
       await expect(
         verifyIdToken(idToken, unreachableKeys, expected),
-      ).rejects.toThrow(
-        new ServiceUnavailableException(
-          'Kakao could not be reached; try again',
-        ),
-      );
+      ).rejects.toMatchObject({
+        name: 'UnavailableError',
+        message: 'Kakao could not be reached; try again',
+      });
     });
   });
 });
@@ -150,19 +160,30 @@ describe('checkNonce', () => {
     ['no nonce from the app', undefined],
   ])('token bound to a nonce, app sent %s → 401', (_label, sent) => {
     expect(() => checkNonce(boundPayload, sent, { required: false })).toThrow(
-      UnauthorizedException,
+      expect.objectContaining({
+        name: 'UnauthenticatedError',
+        message: 'Invalid social credential',
+      }) as Error,
     );
   });
 
   it('the RAW nonce in the token does not count (the token carries the hash)', () => {
     expect(() =>
       checkNonce({ nonce: rawNonce }, rawNonce, { required: true }),
-    ).toThrow(UnauthorizedException);
+    ).toThrow(
+      expect.objectContaining({
+        name: 'UnauthenticatedError',
+        message: 'Invalid social credential',
+      }) as Error,
+    );
   });
 
   it('required, but the token has none → 401', () => {
     expect(() => checkNonce({}, rawNonce, { required: true })).toThrow(
-      UnauthorizedException,
+      expect.objectContaining({
+        name: 'UnauthenticatedError',
+        message: 'Invalid social credential',
+      }) as Error,
     );
   });
 

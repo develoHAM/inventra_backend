@@ -1,12 +1,11 @@
-import {
-  ConflictException,
-  HttpException,
-  HttpStatus,
-  Injectable,
-  NotFoundException,
-  UnauthorizedException,
-} from '@nestjs/common';
+import { Injectable } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
+import {
+  ConflictError,
+  CooldownActiveError,
+  NotFoundError,
+  UnauthenticatedError,
+} from '../../common/errors/domain-errors';
 import { Env } from '../../config/env.schema';
 import { PrismaService } from '../../prisma/prisma.service';
 import { Prisma } from '../../generated/prisma/client';
@@ -98,7 +97,7 @@ export class LoginMethodsService {
         select: { lastSignedOutAt: true },
       });
       if (!account) {
-        throw new UnauthorizedException(); // deleted since the guard let this request in
+        throw new UnauthenticatedError(); // deleted since the guard let this request in
       }
       // A sign-out everywhere (a password reset) committed while this waited
       // for the lock: the guard and the proof ran before it, so this request
@@ -107,7 +106,7 @@ export class LoginMethodsService {
         account.lastSignedOutAt !== null &&
         tokenIssuedAtMs < account.lastSignedOutAt.getTime()
       ) {
-        throw new UnauthorizedException();
+        throw new UnauthenticatedError();
       }
 
       const [linked] = await transaction.accountLoginMethod.createManyAndReturn(
@@ -130,7 +129,7 @@ export class LoginMethodsService {
         },
       );
       if (!linked) {
-        throw new ConflictException(
+        throw new ConflictError(
           await this.whyNotLinked(transaction, accountId, identity),
         );
       }
@@ -186,10 +185,10 @@ export class LoginMethodsService {
       }),
     ]);
     if (ownPasswordLogin) {
-      throw new ConflictException('You already have a password login');
+      throw new ConflictError('You already have a password login');
     }
     if (emailInUse) {
-      throw new ConflictException('Email already registered');
+      throw new ConflictError('Email already registered');
     }
 
     const passwordHash = await this.passwords.hash(dto.password); // slow: outside the transaction
@@ -204,13 +203,13 @@ export class LoginMethodsService {
         select: { lastSignedOutAt: true },
       });
       if (!account) {
-        throw new UnauthorizedException(); // deleted since the guard let this request in
+        throw new UnauthenticatedError(); // deleted since the guard let this request in
       }
       if (
         account.lastSignedOutAt !== null &&
         tokenIssuedAtMs < account.lastSignedOutAt.getTime()
       ) {
-        throw new UnauthorizedException();
+        throw new UnauthenticatedError();
       }
 
       // spent with the insert: if the insert is refused, the proof rolls back too
@@ -238,7 +237,7 @@ export class LoginMethodsService {
         },
       );
       if (!linked) {
-        throw new ConflictException(
+        throw new ConflictError(
           await this.whyPasswordNotLinked(transaction, accountId),
         );
       }
@@ -286,19 +285,14 @@ export class LoginMethodsService {
         select: { cooldownUntil: true },
       });
       if (!account) {
-        throw new UnauthorizedException(); // deleted since the guard let this request in
+        throw new UnauthenticatedError(); // deleted since the guard let this request in
       }
       // The 7 days after a password reset or a number change: an account
       // taken over through its inbox must not remove the owner's other ways in.
       if (account.cooldownUntil && account.cooldownUntil > now) {
-        const cooldownUntil = account.cooldownUntil.toISOString();
-        throw new HttpException(
-          {
-            statusCode: HttpStatus.FORBIDDEN,
-            message: `Unlinking a login is locked until ${cooldownUntil}: the account's password or phone number changed recently`,
-            cooldownUntil: cooldownUntil, // for the app to show the date
-          },
-          HttpStatus.FORBIDDEN,
+        throw new CooldownActiveError(
+          'Unlinking a login',
+          account.cooldownUntil,
         );
       }
 
@@ -313,15 +307,13 @@ export class LoginMethodsService {
         where: { accountId: accountId },
       });
       if (count <= 1) {
-        throw new ConflictException(
-          'An account needs at least one way to sign in',
-        );
+        throw new ConflictError('An account needs at least one way to sign in');
       }
       await transaction.accountLoginMethod.delete({ where: { id: target.id } });
       return target;
     });
     if (!removed) {
-      throw new NotFoundException('Login method not found');
+      throw new NotFoundError('Login method not found');
     }
 
     // after the commit; never throws (the unlink already succeeded)

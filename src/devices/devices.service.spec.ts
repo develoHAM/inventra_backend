@@ -1,8 +1,4 @@
-import {
-  BadRequestException,
-  Logger,
-  UnauthorizedException,
-} from '@nestjs/common';
+import { Logger } from '@nestjs/common';
 import { DevicesService } from './devices.service';
 import { DevicePlatform } from '../generated/prisma/enums';
 
@@ -88,7 +84,10 @@ describe('DevicesService', () => {
         { lastSignedOutAt: new Date(issuedAtMs + 1) },
       ]);
 
-      await expect(register(issuedAtMs)).rejects.toThrow(UnauthorizedException);
+      await expect(register(issuedAtMs)).rejects.toMatchObject({
+        name: 'UnauthenticatedError',
+        message: '',
+      });
       expect(tx.deviceToken.upsert).not.toHaveBeenCalled();
     });
 
@@ -104,7 +103,10 @@ describe('DevicesService', () => {
     it('a deleted account (the lock matched nothing) → 401, nothing stored', async () => {
       tx.account.updateManyAndReturn.mockResolvedValue([]);
 
-      await expect(register(issuedAtMs)).rejects.toThrow(UnauthorizedException);
+      await expect(register(issuedAtMs)).rejects.toMatchObject({
+        name: 'UnauthenticatedError',
+        message: '',
+      });
       expect(tx.deviceToken.upsert).not.toHaveBeenCalled();
     });
 
@@ -157,7 +159,10 @@ describe('DevicesService', () => {
           },
           issuedAtMs,
         ),
-      ).rejects.toThrow(new BadRequestException('Invalid device token'));
+      ).rejects.toMatchObject({
+        name: 'InvalidInputError',
+        message: 'Invalid device token',
+      });
       expect(tx.deviceToken.upsert).not.toHaveBeenCalled();
     });
 

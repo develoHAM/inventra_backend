@@ -1,10 +1,9 @@
+import { Injectable } from '@nestjs/common';
 import {
-  BadRequestException,
-  HttpException,
-  HttpStatus,
-  Injectable,
-  NotFoundException,
-} from '@nestjs/common';
+  InvalidInputError,
+  NotFoundError,
+  RateLimitedError,
+} from '../common/errors/domain-errors';
 import { PrismaService } from '../prisma/prisma.service';
 import { EmailVerificationService } from '../email-verification/email-verification.service';
 import {
@@ -52,10 +51,7 @@ export class AccountRecoveryService {
       },
     });
     if (lookupsToday >= DAILY_EMAIL_LOOKUP_LIMIT) {
-      throw new HttpException(
-        'Too many lookups for this phone today',
-        HttpStatus.TOO_MANY_REQUESTS,
-      );
+      throw new RateLimitedError('Too many lookups for this phone today');
     }
     await this.prisma.emailLookup.create({ data: { phone: phone } });
 
@@ -70,7 +66,7 @@ export class AccountRecoveryService {
       },
     });
     if (!account) {
-      throw new NotFoundException('No account uses this phone');
+      throw new NotFoundError('No account uses this phone');
     }
 
     const email = account.loginMethods[0]?.email ?? null;
@@ -151,7 +147,7 @@ export class AccountRecoveryService {
       if (changed.count === 0) {
         // unlinked between the lookup and our lock: refuse with the same
         // words, and roll back (no sign-out or lock for a reset that wasn't)
-        throw new BadRequestException('Invalid or expired email verification');
+        throw new InvalidInputError('Invalid or expired email verification');
       }
       // Log out every device of the account, whichever company each had
       // open: refresh tokens stop working now, and access tokens issued
@@ -183,7 +179,7 @@ export class AccountRecoveryService {
 
     if (!reset) {
       // the same words as a bad proof: nothing tells the two apart
-      throw new BadRequestException('Invalid or expired email verification');
+      throw new InvalidInputError('Invalid or expired email verification');
     }
 
     const event: AccountPasswordResetEvent = {

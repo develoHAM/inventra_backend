@@ -1,4 +1,4 @@
-import { BadRequestException, UnauthorizedException } from '@nestjs/common';
+import { UnauthenticatedError } from '../../common/errors/domain-errors';
 import { OwnerProofService } from './owner-proof.service';
 import type { PasswordService } from '../../auth/password.service';
 import type { SocialAuthService } from '../social-auth.service';
@@ -71,19 +71,23 @@ describe('OwnerProofService', () => {
     it('a wrong one → 400 Password is incorrect', async () => {
       passwords.verify.mockResolvedValue(false);
 
-      await expect(service.prove('account-1', passwordProof)).rejects.toThrow(
-        new BadRequestException('Password is incorrect'),
-      );
+      await expect(
+        service.prove('account-1', passwordProof),
+      ).rejects.toMatchObject({
+        name: 'InvalidInputError',
+        message: 'Password is incorrect',
+      });
     });
 
     it('an account without a password login → 400, pointing at its social logins; nothing verified', async () => {
       prisma.accountLoginMethod.findUnique.mockResolvedValue(null);
 
-      await expect(service.prove('account-1', passwordProof)).rejects.toThrow(
-        new BadRequestException(
-          'This account has no password; use one of its social logins',
-        ),
-      );
+      await expect(
+        service.prove('account-1', passwordProof),
+      ).rejects.toMatchObject({
+        name: 'InvalidInputError',
+        message: 'This account has no password; use one of its social logins',
+      });
       expect(passwords.verify).not.toHaveBeenCalled();
     });
 
@@ -114,19 +118,25 @@ describe('OwnerProofService', () => {
     it("someone else's sign-in, or one this account hasn't linked yet (Review Focus 2) → 400", async () => {
       prisma.accountLoginMethod.findFirst.mockResolvedValue(null);
 
-      await expect(service.prove('account-1', socialProof)).rejects.toThrow(
-        new BadRequestException("This sign-in doesn't belong to this account"),
-      );
+      await expect(
+        service.prove('account-1', socialProof),
+      ).rejects.toMatchObject({
+        name: 'InvalidInputError',
+        message: "This sign-in doesn't belong to this account",
+      });
     });
 
     it("a credential the provider doesn't vouch for → its 401, nothing looked up", async () => {
       socialAuth.identify.mockRejectedValue(
-        new UnauthorizedException('Invalid social credential'),
+        new UnauthenticatedError('Invalid social credential'),
       );
 
-      await expect(service.prove('account-1', socialProof)).rejects.toThrow(
-        new UnauthorizedException('Invalid social credential'),
-      );
+      await expect(
+        service.prove('account-1', socialProof),
+      ).rejects.toMatchObject({
+        name: 'UnauthenticatedError',
+        message: 'Invalid social credential',
+      });
       expect(prisma.accountLoginMethod.findFirst).not.toHaveBeenCalled();
     });
 

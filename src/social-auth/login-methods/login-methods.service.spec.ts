@@ -1,12 +1,8 @@
-import { EmailVerificationPurpose } from '../../generated/prisma/enums';
 import {
-  BadRequestException,
-  ConflictException,
-  HttpException,
-  HttpStatus,
-  NotFoundException,
-  UnauthorizedException,
-} from '@nestjs/common';
+  InvalidInputError,
+  UnauthenticatedError,
+} from '../../common/errors/domain-errors';
+import { EmailVerificationPurpose } from '../../generated/prisma/enums';
 import { LoginMethodsService } from './login-methods.service';
 import { decryptToken, encryptToken } from '../../common/token-cipher';
 import type { SocialIdentity } from '../verifiers/social-identity-verifier';
@@ -46,7 +42,7 @@ describe('LoginMethodsService', () => {
   const tokenIssuedAtMs = new Date('2026-12-08T09:00:00.000Z').getTime();
   // "prove it's you": the account's own password (checked by OwnerProofService)
   const proof = { type: 'password' as const, password: 'current-password' };
-  const wrongProof = new BadRequestException('Password is incorrect');
+  const wrongProof = new InvalidInputError('Password is incorrect');
   const googleIdentity: SocialIdentity = {
     provider: 'google',
     providerUserId: '109876543210',
@@ -166,7 +162,7 @@ describe('LoginMethodsService', () => {
 
       await expect(
         service.linkProvider('account-1', linkBody, tokenIssuedAtMs),
-      ).rejects.toThrow(wrongProof);
+      ).rejects.toBe(wrongProof);
       expect(socialAuth.identify).not.toHaveBeenCalled();
       expect(prisma.$transaction).not.toHaveBeenCalled();
     });
@@ -199,7 +195,7 @@ describe('LoginMethodsService', () => {
 
       await expect(
         service.linkProvider('account-1', linkBody, tokenIssuedAtMs),
-      ).rejects.toBeInstanceOf(UnauthorizedException);
+      ).rejects.toMatchObject({ name: 'UnauthenticatedError', message: '' });
       expect(tx.accountLoginMethod.createManyAndReturn).not.toHaveBeenCalled();
     });
 
@@ -210,7 +206,7 @@ describe('LoginMethodsService', () => {
 
       await expect(
         service.linkProvider('account-1', linkBody, tokenIssuedAtMs),
-      ).rejects.toBeInstanceOf(UnauthorizedException);
+      ).rejects.toMatchObject({ name: 'UnauthenticatedError', message: '' });
       expect(tx.accountLoginMethod.createManyAndReturn).not.toHaveBeenCalled();
     });
 
@@ -274,12 +270,15 @@ describe('LoginMethodsService', () => {
 
     it('an unproven credential → its 401, no transaction at all', async () => {
       socialAuth.identify.mockRejectedValue(
-        new UnauthorizedException('Invalid social credential'),
+        new UnauthenticatedError('Invalid social credential'),
       );
 
       await expect(
         service.linkProvider('account-1', linkBody, tokenIssuedAtMs),
-      ).rejects.toBeInstanceOf(UnauthorizedException);
+      ).rejects.toMatchObject({
+        name: 'UnauthenticatedError',
+        message: 'Invalid social credential',
+      });
       expect(prisma.$transaction).not.toHaveBeenCalled();
     });
 
@@ -309,7 +308,7 @@ describe('LoginMethodsService', () => {
 
         await expect(
           service.linkProvider('account-1', linkBody, tokenIssuedAtMs),
-        ).rejects.toThrow(new ConflictException(message));
+        ).rejects.toMatchObject({ name: 'ConflictError', message: message });
         expect(tx.accountLoginMethod.findUnique).toHaveBeenCalledWith({
           where: {
             method_providerUserId: {
@@ -342,7 +341,7 @@ describe('LoginMethodsService', () => {
 
       await expect(
         service.linkPassword('account-1', linkPasswordDto, tokenIssuedAtMs),
-      ).rejects.toThrow(wrongProof);
+      ).rejects.toBe(wrongProof);
       expect(prisma.accountLoginMethod.findUnique).not.toHaveBeenCalled();
       expect(prisma.accountLoginMethod.findFirst).not.toHaveBeenCalled();
       expect(passwords.hash).not.toHaveBeenCalled();
@@ -402,7 +401,7 @@ describe('LoginMethodsService', () => {
 
       await expect(
         service.linkPassword('account-1', linkPasswordDto, tokenIssuedAtMs),
-      ).rejects.toBeInstanceOf(UnauthorizedException);
+      ).rejects.toMatchObject({ name: 'UnauthenticatedError', message: '' });
       expect(emailVerification.consume).not.toHaveBeenCalled();
       expect(tx.accountLoginMethod.createManyAndReturn).not.toHaveBeenCalled();
     });
@@ -412,7 +411,7 @@ describe('LoginMethodsService', () => {
 
       await expect(
         service.linkPassword('account-1', linkPasswordDto, tokenIssuedAtMs),
-      ).rejects.toBeInstanceOf(UnauthorizedException);
+      ).rejects.toMatchObject({ name: 'UnauthenticatedError', message: '' });
       expect(emailVerification.consume).not.toHaveBeenCalled();
       expect(tx.accountLoginMethod.createManyAndReturn).not.toHaveBeenCalled();
     });
@@ -424,9 +423,10 @@ describe('LoginMethodsService', () => {
 
       await expect(
         service.linkPassword('account-1', linkPasswordDto, tokenIssuedAtMs),
-      ).rejects.toThrow(
-        new ConflictException('You already have a password login'),
-      );
+      ).rejects.toMatchObject({
+        name: 'ConflictError',
+        message: 'You already have a password login',
+      });
       expect(passwords.hash).not.toHaveBeenCalled();
       expect(prisma.$transaction).not.toHaveBeenCalled();
     });
@@ -436,7 +436,10 @@ describe('LoginMethodsService', () => {
 
       await expect(
         service.linkPassword('account-1', linkPasswordDto, tokenIssuedAtMs),
-      ).rejects.toThrow(new ConflictException('Email already registered'));
+      ).rejects.toMatchObject({
+        name: 'ConflictError',
+        message: 'Email already registered',
+      });
       expect(prisma.accountLoginMethod.findFirst).toHaveBeenCalledWith({
         where: { method: 'local', email: 'owner@example.com' },
         select: { id: true },
@@ -446,12 +449,15 @@ describe('LoginMethodsService', () => {
 
     it('an invalid email proof → its 400, nothing inserted', async () => {
       emailVerification.consume.mockRejectedValue(
-        new BadRequestException('Invalid or expired email verification'),
+        new InvalidInputError('Invalid or expired email verification'),
       );
 
       await expect(
         service.linkPassword('account-1', linkPasswordDto, tokenIssuedAtMs),
-      ).rejects.toBeInstanceOf(BadRequestException);
+      ).rejects.toMatchObject({
+        name: 'InvalidInputError',
+        message: 'Invalid or expired email verification',
+      });
       expect(tx.accountLoginMethod.createManyAndReturn).not.toHaveBeenCalled();
     });
 
@@ -466,9 +472,10 @@ describe('LoginMethodsService', () => {
 
         await expect(
           service.linkPassword('account-1', linkPasswordDto, tokenIssuedAtMs),
-        ).rejects.toThrow(
-          new ConflictException('You already have a password login'),
-        );
+        ).rejects.toMatchObject({
+          name: 'ConflictError',
+          message: 'You already have a password login',
+        });
         expect(tx.accountLoginMethod.findUnique).toHaveBeenCalledWith({
           where: {
             accountId_method: { accountId: 'account-1', method: 'local' },
@@ -480,16 +487,25 @@ describe('LoginMethodsService', () => {
       it('another account took this email meanwhile (UQ_login_methods_local_email) → 409', async () => {
         await expect(
           service.linkPassword('account-1', linkPasswordDto, tokenIssuedAtMs),
-        ).rejects.toThrow(new ConflictException('Email already registered'));
+        ).rejects.toMatchObject({
+          name: 'ConflictError',
+          message: 'Email already registered',
+        });
       });
 
       it('either way the transaction rolls back, so the email proof is not spent', async () => {
         await expect(
           service.linkPassword('account-1', linkPasswordDto, tokenIssuedAtMs),
-        ).rejects.toThrow(ConflictException);
-        await expect(prisma.$transaction.mock.results[0].value).rejects.toThrow(
-          ConflictException,
-        );
+        ).rejects.toMatchObject({
+          name: 'ConflictError',
+          message: 'Email already registered',
+        });
+        await expect(
+          prisma.$transaction.mock.results[0].value,
+        ).rejects.toMatchObject({
+          name: 'ConflictError',
+          message: 'Email already registered',
+        });
       });
     });
   });
@@ -523,7 +539,7 @@ describe('LoginMethodsService', () => {
 
       await expect(
         service.unlink('account-1', 'lm-google', unlinkDto),
-      ).rejects.toThrow(wrongProof);
+      ).rejects.toBe(wrongProof);
       expect(prisma.$transaction).not.toHaveBeenCalled();
       expect(tx.accountLoginMethod.delete).not.toHaveBeenCalled();
       expect(disconnect.disconnectQuietly).not.toHaveBeenCalled();
@@ -548,7 +564,7 @@ describe('LoginMethodsService', () => {
 
       await expect(
         service.unlink('account-1', 'lm-google', unlinkDto),
-      ).rejects.toBeInstanceOf(UnauthorizedException);
+      ).rejects.toMatchObject({ name: 'UnauthenticatedError', message: '' });
       expect(tx.accountLoginMethod.delete).not.toHaveBeenCalled();
       expect(disconnect.disconnectQuietly).not.toHaveBeenCalled();
     });
@@ -564,12 +580,10 @@ describe('LoginMethodsService', () => {
         .then(() => null)
         .catch((error: unknown) => error);
 
-      expect(refusal).toBeInstanceOf(HttpException);
-      expect((refusal as HttpException).getStatus()).toBe(HttpStatus.FORBIDDEN);
-      expect((refusal as HttpException).getResponse()).toEqual({
-        statusCode: HttpStatus.FORBIDDEN,
+      expect(refusal).toMatchObject({
+        name: 'CooldownActiveError',
         message: `Unlinking a login is locked until ${windowAhead.toISOString()}: the account's password or phone number changed recently`,
-        cooldownUntil: windowAhead.toISOString(),
+        cooldownUntil: windowAhead,
       });
       expect(ownerProof.prove).toHaveBeenCalled();
       expect(tx.accountLoginMethod.findFirst).not.toHaveBeenCalled();
@@ -605,7 +619,10 @@ describe('LoginMethodsService', () => {
 
       await expect(
         service.unlink('account-1', 'lm-google', unlinkDto),
-      ).rejects.toThrow(new NotFoundException('Login method not found'));
+      ).rejects.toMatchObject({
+        name: 'NotFoundError',
+        message: 'Login method not found',
+      });
       expect(tx.accountLoginMethod.delete).not.toHaveBeenCalled();
       expect(disconnect.disconnectQuietly).not.toHaveBeenCalled();
     });
@@ -615,9 +632,10 @@ describe('LoginMethodsService', () => {
 
       await expect(
         service.unlink('account-1', 'lm-google', unlinkDto),
-      ).rejects.toThrow(
-        new ConflictException('An account needs at least one way to sign in'),
-      );
+      ).rejects.toMatchObject({
+        name: 'ConflictError',
+        message: 'An account needs at least one way to sign in',
+      });
       expect(tx.accountLoginMethod.delete).not.toHaveBeenCalled();
       expect(disconnect.disconnectQuietly).not.toHaveBeenCalled();
     });

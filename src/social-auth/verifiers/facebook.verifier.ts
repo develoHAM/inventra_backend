@@ -1,11 +1,11 @@
-import {
-  Logger,
-  ServiceUnavailableException,
-  UnauthorizedException,
-} from '@nestjs/common';
+import { Logger } from '@nestjs/common';
 import { createHmac } from 'node:crypto';
 import { createRemoteJWKSet } from 'jose';
 import type { JWTVerifyGetKey } from 'jose';
+import {
+  UnauthenticatedError,
+  UnavailableError,
+} from '../../common/errors/domain-errors';
 import { checkNonce, verifyIdToken } from './id-token';
 import type {
   SocialIdentity,
@@ -48,7 +48,7 @@ export class FacebookVerifier implements SocialIdentityVerifier {
     if (typeof credential.accessToken === 'string' && credential.accessToken) {
       return this.verifyAccessToken(credential.accessToken);
     }
-    throw new UnauthorizedException('Invalid social credential');
+    throw new UnauthenticatedError('Invalid social credential');
   }
 
   /** iOS: checked like any provider's ID token. */
@@ -85,7 +85,7 @@ export class FacebookVerifier implements SocialIdentityVerifier {
       token.app_id !== this.settings.appId ||
       typeof token.user_id !== 'string'
     ) {
-      throw new UnauthorizedException('Invalid social credential');
+      throw new UnauthenticatedError('Invalid social credential');
     }
 
     const me = await this.graph<{
@@ -101,7 +101,7 @@ export class FacebookVerifier implements SocialIdentityVerifier {
         .digest('hex'),
     });
     if (me.id !== token.user_id) {
-      throw new UnauthorizedException('Invalid social credential');
+      throw new UnauthenticatedError('Invalid social credential');
     }
     return this.identity(token.user_id, me.name, me.email);
   }
@@ -163,9 +163,7 @@ export class FacebookVerifier implements SocialIdentityVerifier {
     } catch (error) {
       const reason = error instanceof Error ? error.message : String(error);
       this.logger.warn(`Facebook Graph call failed: ${reason}`);
-      throw new ServiceUnavailableException(
-        'Facebook could not be reached; try again',
-      );
+      throw new UnavailableError('Facebook could not be reached; try again');
     }
   }
 }

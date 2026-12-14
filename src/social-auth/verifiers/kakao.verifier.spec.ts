@@ -1,4 +1,4 @@
-import { Logger, UnauthorizedException } from '@nestjs/common';
+import { Logger } from '@nestjs/common';
 import {
   KAKAO_ISSUER,
   KAKAO_UNLINK_URL,
@@ -86,7 +86,10 @@ describe('KakaoVerifier', () => {
 
       await expect(
         verifier.verify({ idToken: idToken }, rawNonce),
-      ).rejects.toBeInstanceOf(UnauthorizedException);
+      ).rejects.toMatchObject({
+        name: 'UnauthenticatedError',
+        message: 'Invalid social credential',
+      });
     });
 
     it.each([
@@ -97,7 +100,10 @@ describe('KakaoVerifier', () => {
 
       await expect(
         verifier.verify({ idToken: idToken }, sentNonce),
-      ).rejects.toBeInstanceOf(UnauthorizedException);
+      ).rejects.toMatchObject({
+        name: 'UnauthenticatedError',
+        message: 'Invalid social credential',
+      });
     });
 
     it('a token not bound to any nonce → 401 (Kakao always binds ours)', async () => {
@@ -105,13 +111,19 @@ describe('KakaoVerifier', () => {
 
       await expect(
         verifier.verify({ idToken: idToken }, rawNonce),
-      ).rejects.toBeInstanceOf(UnauthorizedException);
+      ).rejects.toMatchObject({
+        name: 'UnauthenticatedError',
+        message: 'Invalid social credential',
+      });
     });
 
     it('a credential without idToken → 401', async () => {
       await expect(
         verifier.verify({ accessToken: 'wrong-field' }, rawNonce),
-      ).rejects.toBeInstanceOf(UnauthorizedException);
+      ).rejects.toMatchObject({
+        name: 'UnauthenticatedError',
+        message: 'Invalid social credential',
+      });
     });
 
     it('no email consent → email null, unverified, and no lookup', async () => {

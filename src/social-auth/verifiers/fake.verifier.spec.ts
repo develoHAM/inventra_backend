@@ -1,4 +1,3 @@
-import { UnauthorizedException } from '@nestjs/common';
 import { FakeSocialVerifier } from './fake.verifier';
 import type { SocialIdentity } from './social-identity-verifier';
 
@@ -43,7 +42,10 @@ describe('FakeSocialVerifier', () => {
 
     await expect(
       fake.forProvider('google').verify({ token: 'kakao-token-1' }),
-    ).rejects.toThrow(new UnauthorizedException('Invalid social credential'));
+    ).rejects.toMatchObject({
+      name: 'UnauthenticatedError',
+      message: 'Invalid social credential',
+    });
   });
 
   it.each([
@@ -53,7 +55,10 @@ describe('FakeSocialVerifier', () => {
   ])('%s → 401', async (_label, credential) => {
     await expect(
       fake.forProvider('kakao').verify(credential),
-    ).rejects.toBeInstanceOf(UnauthorizedException);
+    ).rejects.toMatchObject({
+      name: 'UnauthenticatedError',
+      message: 'Invalid social credential',
+    });
   });
 
   it('disconnect records which provider was asked to forget whom', async () => {

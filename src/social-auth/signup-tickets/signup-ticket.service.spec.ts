@@ -1,4 +1,3 @@
-import { BadRequestException } from '@nestjs/common';
 import { createHash } from 'node:crypto';
 import { SignupTicketService } from './signup-ticket.service';
 import { decryptToken } from '../../common/token-cipher';
@@ -165,9 +164,10 @@ describe('SignupTicketService', () => {
 
       await expect(
         service.consume(tx as any, 'raw-signup-token'),
-      ).rejects.toThrow(
-        new BadRequestException('Invalid or expired signup token'),
-      );
+      ).rejects.toMatchObject({
+        name: 'InvalidInputError',
+        message: 'Invalid or expired signup token',
+      });
       expect(tx.socialSignupTicket.findUniqueOrThrow).not.toHaveBeenCalled();
     });
   });

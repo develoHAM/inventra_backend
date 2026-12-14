@@ -1,9 +1,4 @@
-import {
-  BadRequestException,
-  ConflictException,
-  NotFoundException,
-  UnauthorizedException,
-} from '@nestjs/common';
+import { InvalidInputError } from '../common/errors/domain-errors';
 import type { AuthProfile } from './types/auth-profile';
 import { AuthService } from './auth.service';
 import type { EmailVerificationService } from '../email-verification/email-verification.service';
@@ -279,12 +274,13 @@ describe('AuthService', () => {
 
     it('a bad email proof → its 400 passes through: no account, no session', async () => {
       emailVerification.consume.mockRejectedValue(
-        new BadRequestException('Invalid or expired email verification'),
+        new InvalidInputError('Invalid or expired email verification'),
       );
 
-      await expect(service.signup(passwordSignup)).rejects.toThrow(
-        new BadRequestException('Invalid or expired email verification'),
-      );
+      await expect(service.signup(passwordSignup)).rejects.toMatchObject({
+        name: 'InvalidInputError',
+        message: 'Invalid or expired email verification',
+      });
       expect(accounts.createAccount).not.toHaveBeenCalled();
       expect(tokenService.signAccess).not.toHaveBeenCalled(); // no session
     });
@@ -344,11 +340,14 @@ describe('AuthService', () => {
 
       it('an invalid ticket → its error passes through: no account, no session', async () => {
         signupTickets.consume.mockRejectedValue(
-          new BadRequestException('Invalid or expired signup token'),
+          new InvalidInputError('Invalid or expired signup token'),
         );
 
-        await expect(service.signup(socialSignup as any)).rejects.toThrow(
-          new BadRequestException('Invalid or expired signup token'),
+        await expect(service.signup(socialSignup as any)).rejects.toMatchObject(
+          {
+            name: 'InvalidInputError',
+            message: 'Invalid or expired signup token',
+          },
         );
         expect(accounts.createAccount).not.toHaveBeenCalled();
         expect(prisma.refreshToken.create).not.toHaveBeenCalled();
@@ -357,8 +356,11 @@ describe('AuthService', () => {
       it('the identity got registered meanwhile (count 0) → 409, no session', async () => {
         tx.accountLoginMethod.createMany.mockResolvedValue({ count: 0 });
 
-        await expect(service.signup(socialSignup as any)).rejects.toThrow(
-          new ConflictException('This account is already registered'),
+        await expect(service.signup(socialSignup as any)).rejects.toMatchObject(
+          {
+            name: 'ConflictError',
+            message: 'This account is already registered',
+          },
         );
         expect(prisma.refreshToken.create).not.toHaveBeenCalled();
       });
@@ -368,9 +370,12 @@ describe('AuthService', () => {
       it('an email a password login already has → 409 before anything is spent', async () => {
         prisma.accountLoginMethod.findFirst.mockResolvedValue({ id: 'lm-1' });
 
-        await expect(service.signup(passwordSignup as any)).rejects.toThrow(
-          new ConflictException('Email already registered'),
-        );
+        await expect(
+          service.signup(passwordSignup as any),
+        ).rejects.toMatchObject({
+          name: 'ConflictError',
+          message: 'Email already registered',
+        });
         expect(prisma.$transaction).not.toHaveBeenCalled();
         expect(phoneVerification.consume).not.toHaveBeenCalled();
       });
@@ -386,9 +391,12 @@ describe('AuthService', () => {
       it('a phone a live account already has → 409 before anything is spent', async () => {
         prisma.account.findFirst.mockResolvedValue({ id: 'account-9' });
 
-        await expect(service.signup(passwordSignup as any)).rejects.toThrow(
-          new ConflictException('Phone already registered'),
-        );
+        await expect(
+          service.signup(passwordSignup as any),
+        ).rejects.toMatchObject({
+          name: 'ConflictError',
+          message: 'Phone already registered',
+        });
         expect(prisma.account.findFirst).toHaveBeenCalledWith({
           where: { phone: '01055556666', deletedAt: null },
           select: { id: true },
@@ -415,9 +423,12 @@ describe('AuthService', () => {
       it('the phone got taken meanwhile (the claim inserted nothing) → 409 thrown inside: no login method, no session', async () => {
         accounts.claimPhone.mockResolvedValue(false);
 
-        await expect(service.signup(passwordSignup as any)).rejects.toThrow(
-          new ConflictException('Phone already registered'),
-        );
+        await expect(
+          service.signup(passwordSignup as any),
+        ).rejects.toMatchObject({
+          name: 'ConflictError',
+          message: 'Phone already registered',
+        });
         expect(tx.accountLoginMethod.createMany).not.toHaveBeenCalled();
         expect(prisma.refreshToken.create).not.toHaveBeenCalled();
       });
@@ -425,9 +436,12 @@ describe('AuthService', () => {
       it('the email got taken meanwhile (count 0) → 409 Email already registered, no session', async () => {
         tx.accountLoginMethod.createMany.mockResolvedValue({ count: 0 });
 
-        await expect(service.signup(passwordSignup as any)).rejects.toThrow(
-          new ConflictException('Email already registered'),
-        );
+        await expect(
+          service.signup(passwordSignup as any),
+        ).rejects.toMatchObject({
+          name: 'ConflictError',
+          message: 'Email already registered',
+        });
         expect(prisma.refreshToken.create).not.toHaveBeenCalled();
       });
     });
@@ -521,9 +535,10 @@ describe('AuthService', () => {
     it('rejects an unknown email with a generic 401 (no enumeration)', async () => {
       prisma.accountLoginMethod.findFirst.mockResolvedValue(null);
 
-      await expect(service.login(loginDto as any)).rejects.toThrow(
-        UnauthorizedException,
-      );
+      await expect(service.login(loginDto as any)).rejects.toMatchObject({
+        name: 'UnauthenticatedError',
+        message: 'Invalid credentials',
+      });
       expect(passwordService.verify).not.toHaveBeenCalled();
     });
 
@@ -531,9 +546,10 @@ describe('AuthService', () => {
       prisma.accountLoginMethod.findFirst.mockResolvedValue(passwordLogin());
       passwordService.verify.mockResolvedValue(false);
 
-      await expect(service.login(loginDto as any)).rejects.toThrow(
-        UnauthorizedException,
-      );
+      await expect(service.login(loginDto as any)).rejects.toMatchObject({
+        name: 'UnauthenticatedError',
+        message: 'Invalid credentials',
+      });
       expect(prisma.refreshToken.create).not.toHaveBeenCalled();
     });
 
@@ -592,9 +608,10 @@ describe('AuthService', () => {
       loginMethods().findFirst.mockResolvedValue(passwordLogin());
       loginMethods().count.mockResolvedValue(0);
 
-      await expect(service.login(loginDto)).rejects.toThrow(
-        new UnauthorizedException('Invalid credentials'),
-      );
+      await expect(service.login(loginDto)).rejects.toMatchObject({
+        name: 'UnauthenticatedError',
+        message: 'Invalid credentials',
+      });
       expect(refreshTokens().create).not.toHaveBeenCalled();
     });
 
@@ -602,9 +619,10 @@ describe('AuthService', () => {
       loginMethods().findFirst.mockResolvedValue(passwordLogin());
       accountRows().updateMany.mockResolvedValue({ count: 0 });
 
-      await expect(service.login(loginDto)).rejects.toThrow(
-        new UnauthorizedException('Account cannot sign in'),
-      );
+      await expect(service.login(loginDto)).rejects.toMatchObject({
+        name: 'UnauthenticatedError',
+        message: 'Account cannot sign in',
+      });
       expect(loginMethods().count).not.toHaveBeenCalled();
       expect(refreshTokens().create).not.toHaveBeenCalled();
     });
@@ -614,9 +632,10 @@ describe('AuthService', () => {
         passwordLogin({ deletedAt: new Date('2026-12-01') }),
       );
 
-      await expect(service.login(loginDto as any)).rejects.toThrow(
-        new UnauthorizedException('Account cannot sign in'),
-      );
+      await expect(service.login(loginDto as any)).rejects.toMatchObject({
+        name: 'UnauthenticatedError',
+        message: 'Account cannot sign in',
+      });
       expect(accounts.findProfileToOpen).not.toHaveBeenCalled();
       expect(prisma.refreshToken.create).not.toHaveBeenCalled();
     });
@@ -742,9 +761,10 @@ describe('AuthService', () => {
       refreshTokens().findUnique.mockResolvedValue(storedSession());
       accountRows().updateMany.mockResolvedValue({ count: 0 });
 
-      await expect(service.refresh(refreshDto)).rejects.toThrow(
-        new UnauthorizedException('Invalid refresh token'),
-      );
+      await expect(service.refresh(refreshDto)).rejects.toMatchObject({
+        name: 'UnauthenticatedError',
+        message: 'Invalid refresh token',
+      });
       expect(refreshTokens().updateMany).not.toHaveBeenCalled();
       expect(refreshTokens().create).not.toHaveBeenCalled();
     });
@@ -858,9 +878,10 @@ describe('AuthService', () => {
         }),
       );
 
-      await expect(service.refresh(refreshDto as any)).rejects.toThrow(
-        new UnauthorizedException('Invalid refresh token'),
-      );
+      await expect(service.refresh(refreshDto as any)).rejects.toMatchObject({
+        name: 'UnauthenticatedError',
+        message: 'Invalid refresh token',
+      });
       expect(refreshTokens().updateMany).not.toHaveBeenCalled();
       expect(prisma.refreshToken.create).not.toHaveBeenCalled();
     });
@@ -869,27 +890,30 @@ describe('AuthService', () => {
       refreshTokens().findUnique.mockResolvedValue(storedSession());
       refreshTokens().updateMany.mockResolvedValue({ count: 0 });
 
-      await expect(service.refresh(refreshDto)).rejects.toThrow(
-        new UnauthorizedException('Invalid refresh token'),
-      );
+      await expect(service.refresh(refreshDto)).rejects.toMatchObject({
+        name: 'UnauthenticatedError',
+        message: 'Invalid refresh token',
+      });
       expect(refreshTokens().create).not.toHaveBeenCalled();
     });
 
     it('rejects an invalid refresh JWT with 401', async () => {
       tokenService.verifyRefresh.mockRejectedValue(new Error('bad'));
 
-      await expect(service.refresh(refreshDto as any)).rejects.toThrow(
-        UnauthorizedException,
-      );
+      await expect(service.refresh(refreshDto as any)).rejects.toMatchObject({
+        name: 'UnauthenticatedError',
+        message: 'Invalid refresh token',
+      });
       expect(prisma.refreshToken.findUnique).not.toHaveBeenCalled();
     });
 
     it('rejects a token that is not in the store with 401', async () => {
       prisma.refreshToken.findUnique.mockResolvedValue(null);
 
-      await expect(service.refresh(refreshDto as any)).rejects.toThrow(
-        UnauthorizedException,
-      );
+      await expect(service.refresh(refreshDto as any)).rejects.toMatchObject({
+        name: 'UnauthenticatedError',
+        message: 'Invalid refresh token',
+      });
       expect(refreshTokens().updateMany).not.toHaveBeenCalled();
     });
 
@@ -910,9 +934,10 @@ describe('AuthService', () => {
         );
         const alarm = alarmTransaction();
 
-        await expect(service.refresh(refreshDto)).rejects.toThrow(
-          new UnauthorizedException('Refresh token reuse detected'),
-        );
+        await expect(service.refresh(refreshDto)).rejects.toMatchObject({
+          name: 'UnauthenticatedError',
+          message: 'Refresh token reuse detected',
+        });
         // a sign-out everywhere, like a reset: under the live account lock,
         // which also reads the account's last sign-out everywhere…
         expect(alarm.account.updateManyAndReturn).toHaveBeenCalledWith({
@@ -975,9 +1000,10 @@ describe('AuthService', () => {
           return Promise.resolve([{ lastSignedOutAt: null }]);
         });
 
-        await expect(service.refresh(refreshDto)).rejects.toThrow(
-          UnauthorizedException,
-        );
+        await expect(service.refresh(refreshDto)).rejects.toMatchObject({
+          name: 'UnauthenticatedError',
+          message: 'Refresh token reuse detected',
+        });
         expect(alarm.account.update).toHaveBeenCalledWith({
           where: { id: 'account-1' },
           data: { lastSignedOutAt: afterTheWait },
@@ -1006,9 +1032,10 @@ describe('AuthService', () => {
           { lastSignedOutAt: new Date(lastSignedOutAt) },
         ]);
 
-        await expect(service.refresh(refreshDto)).rejects.toThrow(
-          new UnauthorizedException('Refresh token reuse detected'),
-        );
+        await expect(service.refresh(refreshDto)).rejects.toMatchObject({
+          name: 'UnauthenticatedError',
+          message: 'Refresh token reuse detected',
+        });
         // every session that came from this token has already ended: the
         // sessions opened since (a new sign-in) are left alone
         expect(alarm.account.update).not.toHaveBeenCalled();
@@ -1030,9 +1057,10 @@ describe('AuthService', () => {
         { lastSignedOutAt: new Date('2026-12-31T23:00:00Z') },
       ]);
 
-      await expect(service.refresh(refreshDto)).rejects.toThrow(
-        new UnauthorizedException('Refresh token reuse detected'),
-      );
+      await expect(service.refresh(refreshDto)).rejects.toMatchObject({
+        name: 'UnauthenticatedError',
+        message: 'Refresh token reuse detected',
+      });
       expect(alarm.account.update).toHaveBeenCalled();
       expect(alarm.refreshToken.updateMany).toHaveBeenCalled();
       expect(eventEmitter.emit).toHaveBeenCalledWith(
@@ -1050,9 +1078,10 @@ describe('AuthService', () => {
       );
       const alarm = alarmTransaction([]); // the lock matched nothing
 
-      await expect(service.refresh(refreshDto)).rejects.toThrow(
-        new UnauthorizedException('Refresh token reuse detected'),
-      );
+      await expect(service.refresh(refreshDto)).rejects.toMatchObject({
+        name: 'UnauthenticatedError',
+        message: 'Refresh token reuse detected',
+      });
       expect(alarm.account.update).not.toHaveBeenCalled();
       expect(alarm.refreshToken.updateMany).not.toHaveBeenCalled();
       expect(alarm.deviceToken.deleteMany).not.toHaveBeenCalled();
@@ -1078,9 +1107,10 @@ describe('AuthService', () => {
           }),
         );
 
-        await expect(service.refresh(refreshDto)).rejects.toThrow(
-          new UnauthorizedException('Invalid refresh token'),
-        );
+        await expect(service.refresh(refreshDto)).rejects.toMatchObject({
+          name: 'UnauthenticatedError',
+          message: 'Invalid refresh token',
+        });
         expect(refreshTokens().updateMany).not.toHaveBeenCalled();
         expect(refreshTokens().create).not.toHaveBeenCalled();
       },
@@ -1173,9 +1203,12 @@ describe('AuthService', () => {
     it("another account's profile, or one not openable → 404 Company profile not found, and nothing is revoked", async () => {
       accounts.findOpenableProfile.mockResolvedValue(null);
 
-      await expect(service.switchProfile(caller, switchDto)).rejects.toThrow(
-        new NotFoundException('Company profile not found'),
-      );
+      await expect(
+        service.switchProfile(caller, switchDto),
+      ).rejects.toMatchObject({
+        name: 'NotFoundError',
+        message: 'Company profile not found',
+      });
       expect(refreshTokens().updateMany).not.toHaveBeenCalled();
       expect(accountRows().updateMany).not.toHaveBeenCalled();
       expect(prisma.refreshToken.create).not.toHaveBeenCalled();
@@ -1186,9 +1219,12 @@ describe('AuthService', () => {
         storedSession({ accountId: 'account-2' }),
       );
 
-      await expect(service.switchProfile(caller, switchDto)).rejects.toThrow(
-        new UnauthorizedException('Invalid refresh token'),
-      );
+      await expect(
+        service.switchProfile(caller, switchDto),
+      ).rejects.toMatchObject({
+        name: 'UnauthenticatedError',
+        message: 'Invalid refresh token',
+      });
       expect(accounts.findOpenableProfile).not.toHaveBeenCalled();
       expect(refreshTokens().updateMany).not.toHaveBeenCalled();
     });
@@ -1202,9 +1238,12 @@ describe('AuthService', () => {
       );
       const alarm = alarmTransaction();
 
-      await expect(service.switchProfile(caller, switchDto)).rejects.toThrow(
-        new UnauthorizedException('Refresh token reuse detected'),
-      );
+      await expect(
+        service.switchProfile(caller, switchDto),
+      ).rejects.toMatchObject({
+        name: 'UnauthenticatedError',
+        message: 'Refresh token reuse detected',
+      });
       expect(alarm.refreshToken.updateMany).toHaveBeenCalledWith({
         where: { accountId: 'account-1', revokedAt: null },
         data: {
@@ -1218,22 +1257,29 @@ describe('AuthService', () => {
     it('the token was revoked between the read and the rotation → 401, no new session, the choice not remembered', async () => {
       refreshTokens().updateMany.mockResolvedValue({ count: 0 });
 
-      await expect(service.switchProfile(caller, switchDto)).rejects.toThrow(
-        new UnauthorizedException('Invalid refresh token'),
-      );
+      await expect(
+        service.switchProfile(caller, switchDto),
+      ).rejects.toMatchObject({
+        name: 'UnauthenticatedError',
+        message: 'Invalid refresh token',
+      });
       expect(refreshTokens().create).not.toHaveBeenCalled();
       // the choice was written by the lock, then rolled back with the rest
-      await expect(transactions().mock.results[0].value).rejects.toThrow(
-        UnauthorizedException,
-      );
+      await expect(transactions().mock.results[0].value).rejects.toMatchObject({
+        name: 'UnauthenticatedError',
+        message: 'Invalid refresh token',
+      });
     });
 
     it('an invalid refresh JWT → 401, nothing looked up', async () => {
       tokenService.verifyRefresh.mockRejectedValue(new Error('bad'));
 
-      await expect(service.switchProfile(caller, switchDto)).rejects.toThrow(
-        new UnauthorizedException('Invalid refresh token'),
-      );
+      await expect(
+        service.switchProfile(caller, switchDto),
+      ).rejects.toMatchObject({
+        name: 'UnauthenticatedError',
+        message: 'Invalid refresh token',
+      });
       expect(prisma.refreshToken.findUnique).not.toHaveBeenCalled();
     });
   });

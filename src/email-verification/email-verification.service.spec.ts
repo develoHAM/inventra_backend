@@ -1,10 +1,3 @@
-import {
-  BadRequestException,
-  ConflictException,
-  HttpException,
-  HttpStatus,
-  ServiceUnavailableException,
-} from '@nestjs/common';
 import { createHash, createHmac, randomInt } from 'node:crypto';
 import { EmailVerificationService } from './email-verification.service';
 import type { Prisma } from '../generated/prisma/client';
@@ -119,10 +112,10 @@ describe('EmailVerificationService', () => {
         createdAt: new Date('2026-10-17T09:59:01.000Z'), // 59 s ago
       });
 
-      const attempt = service.start(email, CONTACT_EMAIL);
-      await expect(attempt).rejects.toBeInstanceOf(HttpException);
-      await expect(attempt).rejects.toMatchObject({
-        status: HttpStatus.TOO_MANY_REQUESTS,
+      await expect(service.start(email, CONTACT_EMAIL)).rejects.toMatchObject({
+        name: 'RateLimitedError',
+        message: 'Please wait before requesting another code',
+        retryAfterSeconds: 1,
       });
       expect(notifications.dispatch).not.toHaveBeenCalled();
       expect(prisma.emailVerification.create).not.toHaveBeenCalled();
@@ -133,13 +126,8 @@ describe('EmailVerificationService', () => {
         createdAt: new Date('2026-10-17T09:59:20.500Z'), // 39.5 s ago → 20.5 s left
       });
 
-      const error: unknown = await service
-        .start(email, CONTACT_EMAIL)
-        .catch((caught: unknown) => caught);
-
-      expect(error).toBeInstanceOf(HttpException);
-      expect((error as HttpException).getResponse()).toEqual({
-        statusCode: 429,
+      await expect(service.start(email, CONTACT_EMAIL)).rejects.toMatchObject({
+        name: 'RateLimitedError',
         message: 'Please wait before requesting another code',
         retryAfterSeconds: 21,
       });
@@ -157,7 +145,8 @@ describe('EmailVerificationService', () => {
       prisma.emailVerification.count.mockResolvedValue(10);
 
       await expect(service.start(email, CONTACT_EMAIL)).rejects.toMatchObject({
-        status: HttpStatus.TOO_MANY_REQUESTS,
+        name: 'RateLimitedError',
+        message: 'Too many codes requested for this address today',
       });
       expect(prisma.emailVerification.count).toHaveBeenCalledWith({
         where: {
@@ -171,9 +160,10 @@ describe('EmailVerificationService', () => {
     it('if queueing fails: 503 and NO row (so the cooldown does not lock the user out)', async () => {
       notifications.dispatch.mockRejectedValue(new Error('redis down'));
 
-      await expect(service.start(email, CONTACT_EMAIL)).rejects.toThrow(
-        ServiceUnavailableException,
-      );
+      await expect(service.start(email, CONTACT_EMAIL)).rejects.toMatchObject({
+        name: 'UnavailableError',
+        message: 'Could not send the verification email; try again',
+      });
       expect(prisma.emailVerification.create).not.toHaveBeenCalled();
     });
   });
@@ -204,7 +194,8 @@ describe('EmailVerificationService', () => {
         expiresInSeconds: 600,
       });
       await expect(service.start(email, SIGNUP)).rejects.toMatchObject({
-        status: HttpStatus.TOO_MANY_REQUESTS,
+        name: 'RateLimitedError',
+        message: 'Please wait before requesting another code',
       });
       expect(notifications.dispatch).toHaveBeenCalledTimes(1);
     });
@@ -225,9 +216,10 @@ describe('EmailVerificationService', () => {
       async (purpose) => {
         prisma.accountLoginMethod.findFirst.mockResolvedValue({ id: 'lm-1' });
 
-        await expect(service.start(email, purpose)).rejects.toThrow(
-          new ConflictException('Email already registered'),
-        );
+        await expect(service.start(email, purpose)).rejects.toMatchObject({
+          name: 'ConflictError',
+          message: 'Email already registered',
+        });
         expect(prisma.accountLoginMethod.findFirst).toHaveBeenCalledWith({
           where: { method: 'local', email: email },
           select: { id: true },
@@ -243,9 +235,10 @@ describe('EmailVerificationService', () => {
         createdAt: new Date('2026-10-17T09:59:55.000Z'), // a SIGNUP code 5 s ago
       });
 
-      await expect(service.start(email, SIGNUP)).rejects.toThrow(
-        new ConflictException('Email already registered'),
-      );
+      await expect(service.start(email, SIGNUP)).rejects.toMatchObject({
+        name: 'ConflictError',
+        message: 'Email already registered',
+      });
     });
 
     it('CONTACT_EMAIL does not care whether the address is a login', async () => {
@@ -318,13 +311,15 @@ describe('EmailVerificationService', () => {
         await expect(
           service.start(email, RESET_PASSWORD),
         ).rejects.toMatchObject({
-          status: HttpStatus.TOO_MANY_REQUESTS,
+          name: 'RateLimitedError',
+          message: 'Please wait before requesting another code',
         });
         prisma.accountLoginMethod.findFirst.mockResolvedValue({ id: 'lm-1' });
         await expect(
           service.start(email, RESET_PASSWORD),
         ).rejects.toMatchObject({
-          status: HttpStatus.TOO_MANY_REQUESTS,
+          name: 'RateLimitedError',
+          message: 'Please wait before requesting another code',
         });
       });
     });
@@ -380,7 +375,10 @@ describe('EmailVerificationService', () => {
     it('wrong code → 400, no token issued', async () => {
       await expect(
         service.confirm(email, CONTACT_EMAIL, '000000'),
-      ).rejects.toThrow(new BadRequestException('Invalid or expired code'));
+      ).rejects.toMatchObject({
+        name: 'InvalidInputError',
+        message: 'Invalid or expired code',
+      });
       expect(prisma.emailVerification.updateMany).toHaveBeenCalledTimes(1); // the claim only
     });
 
@@ -389,9 +387,10 @@ describe('EmailVerificationService', () => {
 
       await expect(
         service.confirm(email, CONTACT_EMAIL, '482913'),
-      ).rejects.toThrow(
-        new BadRequestException('Too many attempts; request a new code'),
-      );
+      ).rejects.toMatchObject({
+        name: 'InvalidInputError',
+        message: 'Too many attempts; request a new code',
+      });
     });
 
     it('no live code (unknown, expired, already used) → 400 without claiming an attempt', async () => {
@@ -399,7 +398,10 @@ describe('EmailVerificationService', () => {
 
       await expect(
         service.confirm(email, CONTACT_EMAIL, '482913'),
-      ).rejects.toThrow(new BadRequestException('Invalid or expired code'));
+      ).rejects.toMatchObject({
+        name: 'InvalidInputError',
+        message: 'Invalid or expired code',
+      });
       expect(prisma.emailVerification.updateMany).not.toHaveBeenCalled();
     });
 
@@ -410,7 +412,10 @@ describe('EmailVerificationService', () => {
 
       await expect(
         service.confirm(email, CONTACT_EMAIL, '482913'),
-      ).rejects.toThrow(BadRequestException);
+      ).rejects.toMatchObject({
+        name: 'InvalidInputError',
+        message: 'Invalid or expired code',
+      });
     });
   });
 
@@ -466,9 +471,10 @@ describe('EmailVerificationService', () => {
           email: email,
           purpose: CONTACT_EMAIL,
         }),
-      ).rejects.toThrow(
-        new BadRequestException('Invalid or expired email verification'),
-      );
+      ).rejects.toMatchObject({
+        name: 'InvalidInputError',
+        message: 'Invalid or expired email verification',
+      });
     });
   });
 });

@@ -1,7 +1,7 @@
 import {
-  ServiceUnavailableException,
-  UnauthorizedException,
-} from '@nestjs/common';
+  UnauthenticatedError,
+  UnavailableError,
+} from '../common/errors/domain-errors';
 import { SocialAuthService } from './social-auth.service';
 import { decryptToken } from '../common/token-cipher';
 import { ProfileStatus } from '../generated/prisma/enums';
@@ -200,9 +200,10 @@ describe('SocialAuthService', () => {
     it('unknown, expired or already used → 401, the provider is never asked', async () => {
       nonces.consume.mockResolvedValue(false);
 
-      await expect(service.signIn(kakaoBody)).rejects.toThrow(
-        new UnauthorizedException('Invalid social credential'),
-      );
+      await expect(service.signIn(kakaoBody)).rejects.toMatchObject({
+        name: 'UnauthenticatedError',
+        message: 'Invalid social credential',
+      });
       expect(verifiers.kakao.verify).not.toHaveBeenCalled();
     });
 
@@ -233,11 +234,11 @@ describe('SocialAuthService', () => {
   it.each([
     [
       '401 (bad credential)',
-      new UnauthorizedException('Invalid social credential'),
+      new UnauthenticatedError('Invalid social credential'),
     ],
     [
       '503 (provider unreachable)',
-      new ServiceUnavailableException('Kakao could not be reached'),
+      new UnavailableError('Kakao could not be reached'),
     ],
   ])(
     'a verifier %s passes through; nothing is looked up',
@@ -339,9 +340,10 @@ describe('SocialAuthService', () => {
         count: 0,
       });
 
-      await expect(service.signIn(kakaoBody)).rejects.toThrow(
-        new UnauthorizedException('Invalid social credential'),
-      );
+      await expect(service.signIn(kakaoBody)).rejects.toMatchObject({
+        name: 'UnauthenticatedError',
+        message: 'Invalid social credential',
+      });
     });
 
     it('a new provider refresh token (Google) replaces the stored one, encrypted', async () => {
@@ -379,9 +381,10 @@ describe('SocialAuthService', () => {
         knownLogin({ deletedAt: new Date('2026-10-01') }),
       );
 
-      await expect(service.signIn(kakaoBody)).rejects.toThrow(
-        new UnauthorizedException('Account cannot sign in'),
-      );
+      await expect(service.signIn(kakaoBody)).rejects.toMatchObject({
+        name: 'UnauthenticatedError',
+        message: 'Account cannot sign in',
+      });
       expect(accounts.findProfileToOpen).not.toHaveBeenCalled();
       expect(auth.startConfirmedSession).not.toHaveBeenCalled();
       expect(

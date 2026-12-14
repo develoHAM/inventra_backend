@@ -1,5 +1,6 @@
-import { Inject, Injectable, UnauthorizedException } from '@nestjs/common';
+import { Inject, Injectable } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
+import { UnauthenticatedError } from '../common/errors/domain-errors';
 import { Env } from '../config/env.schema';
 import { PrismaService } from '../prisma/prisma.service';
 import { AuthService } from '../auth/auth.service';
@@ -58,7 +59,7 @@ export class SocialAuthService {
    */
   async identify(body: SocialSignInDto): Promise<SocialIdentity> {
     if (body.nonce !== undefined && !(await this.nonces.consume(body.nonce))) {
-      throw new UnauthorizedException('Invalid social credential');
+      throw new UnauthenticatedError('Invalid social credential');
     }
     const identity = await this.verifiers[body.provider].verify(
       body.credential,
@@ -105,7 +106,7 @@ export class SocialAuthService {
     // if it can still be opened; none openable still signs in.
     const account = login.account;
     if (account.deletedAt) {
-      throw new UnauthorizedException('Account cannot sign in');
+      throw new UnauthenticatedError('Account cannot sign in');
     }
     const profile = await this.accounts.findProfileToOpen(
       account.id,
@@ -135,7 +136,7 @@ export class SocialAuthService {
           },
         });
         if (stamped.count === 0) {
-          throw new UnauthorizedException('Invalid social credential');
+          throw new UnauthenticatedError('Invalid social credential');
         }
       },
     );

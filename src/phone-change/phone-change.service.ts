@@ -1,10 +1,10 @@
-import {
-  BadRequestException,
-  ConflictException,
-  Injectable,
-  UnauthorizedException,
-} from '@nestjs/common';
+import { Injectable } from '@nestjs/common';
 import { EventEmitter2 } from '@nestjs/event-emitter';
+import {
+  ConflictError,
+  InvalidInputError,
+  UnauthenticatedError,
+} from '../common/errors/domain-errors';
 import { PrismaService } from '../prisma/prisma.service';
 import { OwnerProofService } from '../social-auth/owner-proof/owner-proof.service';
 import { PhoneVerificationService } from '../phone-verification/phone-verification.service';
@@ -59,7 +59,7 @@ export class PhoneChangeService {
         select: { phone: true, lastSignedOutAt: true },
       });
       if (!locked) {
-        throw new UnauthorizedException(); // deleted since the guard let this request in
+        throw new UnauthenticatedError(); // deleted since the guard let this request in
       }
       // A sign-out everywhere (a password reset) committed while this waited
       // for the lock: the guard and the proof both ran before it, so this
@@ -68,13 +68,13 @@ export class PhoneChangeService {
         locked.lastSignedOutAt !== null &&
         tokenIssuedAtMs < locked.lastSignedOutAt.getTime()
       ) {
-        throw new UnauthorizedException();
+        throw new UnauthenticatedError();
       }
       // The sign-out moment, read only now that we hold the lock: later
       // than any access token a refresh holding it before us issued.
       const now = new Date();
       if (locked.phone === dto.phone) {
-        throw new BadRequestException('This is already your phone number');
+        throw new InvalidInputError('This is already your phone number');
       }
 
       // 2. The proof of the new number, for this purpose, once.
@@ -93,7 +93,7 @@ export class PhoneChangeService {
           dto.phone,
         ))
       ) {
-        throw new ConflictException('Phone already registered');
+        throw new ConflictError('Phone already registered');
       }
       // …and let go of the old one, so someone else may take it.
       await this.accounts.releasePhone(

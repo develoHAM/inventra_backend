@@ -1,12 +1,10 @@
-import {
-  ForbiddenException,
-  HttpException,
-  HttpStatus,
-  Injectable,
-  Logger,
-  UnauthorizedException,
-} from '@nestjs/common';
+import { Injectable, Logger } from '@nestjs/common';
 import { EventEmitter2 } from '@nestjs/event-emitter';
+import {
+  CooldownActiveError,
+  NotAllowedError,
+  UnauthenticatedError,
+} from '../common/errors/domain-errors';
 import { PrismaService } from '../prisma/prisma.service';
 import {
   PhoneVerificationPurpose,
@@ -47,9 +45,7 @@ export class AccountDeletionService {
   ): Promise<void> {
     // The platform admin runs the platform: it never deletes itself.
     if (await this.accounts.isPlatformAdmin(account.accountId)) {
-      throw new ForbiddenException(
-        'The platform admin cannot delete its account',
-      );
+      throw new NotAllowedError('The platform admin cannot delete its account');
     }
 
     const { events, loginMethods, withdrawnCertificateKeys } =
@@ -66,20 +62,15 @@ export class AccountDeletionService {
           select: { phone: true, cooldownUntil: true },
         });
         if (!locked) {
-          throw new UnauthorizedException(); // deleted since the guard let this request in
+          throw new UnauthenticatedError(); // deleted since the guard let this request in
         }
         // The cooldown (the 7 days after a password reset or a number
         // change), read under the lock: a reset committing just now is seen,
         // not missed. The throw rolls back, so the phone proof isn't spent.
         if (locked.cooldownUntil && locked.cooldownUntil > now) {
-          const cooldownUntil = locked.cooldownUntil.toISOString();
-          throw new HttpException(
-            {
-              statusCode: HttpStatus.FORBIDDEN,
-              message: `Account deletion is locked until ${cooldownUntil}: the account's password or phone number changed recently`,
-              cooldownUntil: cooldownUntil, // for the app to show the date
-            },
-            HttpStatus.FORBIDDEN,
+          throw new CooldownActiveError(
+            'Account deletion',
+            locked.cooldownUntil,
           );
         }
 

@@ -1,13 +1,6 @@
-import {
-  BadRequestException,
-  ConflictException,
-  ForbiddenException,
-  HttpException,
-  HttpStatus,
-  Logger,
-  UnauthorizedException,
-} from '@nestjs/common';
+import { ConflictException, Logger } from '@nestjs/common';
 import { EventEmitter2 } from '@nestjs/event-emitter';
+import { InvalidInputError } from '../common/errors/domain-errors';
 import { AccountDeletionService } from './account-deletion.service';
 import { PrismaService } from '../prisma/prisma.service';
 import { PhoneVerificationService } from '../phone-verification/phone-verification.service';
@@ -242,9 +235,10 @@ describe('AccountDeletionService', () => {
   it('the platform admin → 403 before anything: it runs the platform', async () => {
     accounts.isPlatformAdmin.mockResolvedValue(true);
 
-    await expect(service.deleteAccount(han, dto)).rejects.toThrow(
-      new ForbiddenException('The platform admin cannot delete its account'),
-    );
+    await expect(service.deleteAccount(han, dto)).rejects.toMatchObject({
+      name: 'NotAllowedError',
+      message: 'The platform admin cannot delete its account',
+    });
     expect(accounts.isPlatformAdmin).toHaveBeenCalledWith('account-of-han');
     expect(prisma.$transaction).not.toHaveBeenCalled();
   });
@@ -269,12 +263,10 @@ describe('AccountDeletionService', () => {
         .then(() => null)
         .catch((error: unknown) => error);
 
-      expect(refusal).toBeInstanceOf(HttpException);
-      expect((refusal as HttpException).getStatus()).toBe(HttpStatus.FORBIDDEN);
-      expect((refusal as HttpException).getResponse()).toEqual({
-        statusCode: HttpStatus.FORBIDDEN,
+      expect(refusal).toMatchObject({
+        name: 'CooldownActiveError',
         message: `Account deletion is locked until ${lockedUntil.toISOString()}: the account's password or phone number changed recently`,
-        cooldownUntil: lockedUntil.toISOString(),
+        cooldownUntil: lockedUntil,
       });
       expect(timeline).toEqual(['lock account']);
       expect(eventEmitter.emit).not.toHaveBeenCalled();
@@ -296,9 +288,10 @@ describe('AccountDeletionService', () => {
   it('deleted meanwhile (a second DELETE /me waited for the lock) → 401, nothing else runs', async () => {
     lockedRows = [];
 
-    await expect(service.deleteAccount(han, dto)).rejects.toBeInstanceOf(
-      UnauthorizedException,
-    );
+    await expect(service.deleteAccount(han, dto)).rejects.toMatchObject({
+      name: 'UnauthenticatedError',
+      message: '',
+    });
     expect(timeline).toEqual(['lock account']);
   });
 
@@ -314,12 +307,13 @@ describe('AccountDeletionService', () => {
 
   it('a bad proof (another phone or purpose, used, expired) → its 400; nothing else runs, nothing is sent', async () => {
     phoneVerification.consume.mockRejectedValue(
-      new BadRequestException('Invalid or expired verification token'),
+      new InvalidInputError('Invalid or expired verification token'),
     );
 
-    await expect(service.deleteAccount(han, dto)).rejects.toThrow(
-      new BadRequestException('Invalid or expired verification token'),
-    );
+    await expect(service.deleteAccount(han, dto)).rejects.toMatchObject({
+      name: 'InvalidInputError',
+      message: 'Invalid or expired verification token',
+    });
     expect(timeline).toEqual(['lock account']);
   });
 

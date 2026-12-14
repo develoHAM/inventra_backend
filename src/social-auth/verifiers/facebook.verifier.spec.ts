@@ -1,8 +1,4 @@
-import {
-  Logger,
-  ServiceUnavailableException,
-  UnauthorizedException,
-} from '@nestjs/common';
+import { Logger } from '@nestjs/common';
 import { createHmac } from 'node:crypto';
 import {
   FACEBOOK_GRAPH_URL,
@@ -121,9 +117,9 @@ describe('FacebookVerifier', () => {
         authenticationToken: await limitedLoginToken({ aud: '999999' }),
       };
 
-      await expect(
-        verifier.verify(credential, rawNonce),
-      ).rejects.toBeInstanceOf(UnauthorizedException);
+      await expect(verifier.verify(credential, rawNonce)).rejects.toMatchObject(
+        { name: 'UnauthenticatedError', message: 'Invalid social credential' },
+      );
     });
 
     it.each([
@@ -134,7 +130,10 @@ describe('FacebookVerifier', () => {
 
       await expect(
         verifier.verify(credential, sentNonce),
-      ).rejects.toBeInstanceOf(UnauthorizedException);
+      ).rejects.toMatchObject({
+        name: 'UnauthenticatedError',
+        message: 'Invalid social credential',
+      });
     });
 
     it('a non-string authenticationToken → 401 (not the Android path)', async () => {
@@ -143,7 +142,10 @@ describe('FacebookVerifier', () => {
           { authenticationToken: 42, accessToken: 'EAAB' },
           rawNonce,
         ),
-      ).rejects.toBeInstanceOf(UnauthorizedException);
+      ).rejects.toMatchObject({
+        name: 'UnauthenticatedError',
+        message: 'Invalid social credential',
+      });
       expect(fetchMock).not.toHaveBeenCalled();
     });
   });
@@ -191,9 +193,10 @@ describe('FacebookVerifier', () => {
 
         await expect(
           verifier.verify({ accessToken: 'EAAB-user-token' }),
-        ).rejects.toThrow(
-          new UnauthorizedException('Invalid social credential'),
-        );
+        ).rejects.toMatchObject({
+          name: 'UnauthenticatedError',
+          message: 'Invalid social credential',
+        });
         expect(fetchMock).toHaveBeenCalledTimes(1);
       },
     );
@@ -203,7 +206,10 @@ describe('FacebookVerifier', () => {
 
       await expect(
         verifier.verify({ accessToken: 'EAAB-user-token' }),
-      ).rejects.toBeInstanceOf(UnauthorizedException);
+      ).rejects.toMatchObject({
+        name: 'UnauthenticatedError',
+        message: 'Invalid social credential',
+      });
     });
 
     it.each([
@@ -219,11 +225,10 @@ describe('FacebookVerifier', () => {
 
       await expect(
         verifier.verify({ accessToken: 'EAAB-user-token' }),
-      ).rejects.toThrow(
-        new ServiceUnavailableException(
-          'Facebook could not be reached; try again',
-        ),
-      );
+      ).rejects.toMatchObject({
+        name: 'UnavailableError',
+        message: 'Facebook could not be reached; try again',
+      });
       expect(Logger.prototype.warn).toHaveBeenCalled();
     });
 
@@ -232,14 +237,20 @@ describe('FacebookVerifier', () => {
 
       await expect(
         verifier.verify({ accessToken: 'EAAB-user-token' }),
-      ).rejects.toBeInstanceOf(ServiceUnavailableException);
+      ).rejects.toMatchObject({
+        name: 'UnavailableError',
+        message: 'Facebook could not be reached; try again',
+      });
     });
   });
 
   it('neither credential → 401', async () => {
     await expect(
       verifier.verify({ idToken: 'wrong-field' }),
-    ).rejects.toBeInstanceOf(UnauthorizedException);
+    ).rejects.toMatchObject({
+      name: 'UnauthenticatedError',
+      message: 'Invalid social credential',
+    });
   });
 
   describe('disconnect', () => {

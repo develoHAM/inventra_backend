@@ -1,6 +1,7 @@
-import { BadRequestException, Injectable } from '@nestjs/common';
+import { Injectable } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import { createHash, randomBytes } from 'node:crypto';
+import { InvalidInputError } from '../../common/errors/domain-errors';
 import { Env } from '../../config/env.schema';
 import { PrismaService } from '../../prisma/prisma.service';
 import { Prisma } from '../../generated/prisma/client';
@@ -101,7 +102,7 @@ export class SignupTicketService {
       data: { consumedAt: now },
     });
     if (spent.count !== 1) {
-      throw new BadRequestException('Invalid or expired signup token');
+      throw new InvalidInputError('Invalid or expired signup token');
     }
 
     const ticket = await transaction.socialSignupTicket.findUniqueOrThrow({
