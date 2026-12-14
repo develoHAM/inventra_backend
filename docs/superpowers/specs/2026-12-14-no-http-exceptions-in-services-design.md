@@ -84,7 +84,7 @@ DomainError                          the base the filter catches (abstract)
 
 ### 2. The filter: `src/common/errors/domain-error.filter.ts`
 
-`@Catch(DomainError) export class DomainErrorFilter extends BaseExceptionFilter`, whose `catch(error, host)` calls `super.catch(<the HTTP exception below>, host)`. It's registered in `AppModule` with `{ provide: APP_FILTER, useClass: DomainErrorFilter }`, not with `app.useGlobalFilters()` in `main.ts`. All 19 e2e suites build the app from `AppModule` and copy `main.ts`'s pipes by hand, so a filter registered in `main.ts` would be missing from every one of them.
+`@Catch(DomainError) export class DomainErrorFilter extends BaseExceptionFilter`, whose `catch(error, host)` calls `super.catch(<the HTTP exception below>, host)`. It's registered in `AppModule` with `{ provide: APP_FILTER, useClass: DomainErrorFilter }`, not with `app.useGlobalFilters()` in `main.ts` (the user's decision, 2026-12-14, after trying both). Like the two `APP_GUARD`s, it needs something from Nest (the HTTP adapter), so Nest creates it; `main.ts` creates only what stands alone, like the `ValidationPipe`. All 19 e2e suites build the app from `AppModule` and copy `main.ts`'s pipes by hand, so a filter registered in `main.ts` would be missing from every one of them.
 
 The table is the contract. The special classes are checked before their families:
 
