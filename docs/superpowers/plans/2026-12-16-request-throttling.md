@@ -2,14 +2,16 @@
 
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
 
+> **Restarted 2026-12-22.** The first Task 1 (`2122785`, Lua scripts) was reverted (`9e2cc93`): the user chose optimistic locking (`WATCH`, `MULTI`, `EXEC`). Task 1 below is the new version. Tasks 2 and 3 are unchanged: `PasswordAttemptsService` keeps the same methods.
+
 **Goal:** wrong passwords and request floods are counted and refused (429), on a Redis of their own, without one device on a shared address blocking another for more than a minute.
 
 **Architecture:**
-- Task 1 adds the rate-limit Redis (a new docker-compose service), the settings, and `PasswordAttemptsService`: atomic Lua counters with no callers yet.
+- Task 1 adds the rate-limit Redis (a new docker-compose service), the settings, and a small pool of connections, `RedisTransactionService` (optimistic locking) and `PasswordAttemptsService` (the counters), with no callers yet.
 - Task 2 makes `POST /auth/login`, the "prove it's you" password and `POST /auth/reset-password` use it.
 - Task 3 adds the request limits: `@nestjs/throttler` with Redis storage behind a guard subclass, `TRUST_PROXY`, the three global guards registered in order in `AppModule`, and the docs.
 
-**Tech Stack:** NestJS 11.1 · `@nestjs/throttler` 6.8.0 · `@nest-lab/throttler-storage-redis` 1.2.0 · ioredis 6.0.0 (already installed; `default === Redis`) · Redis 8 · Jest 30 + supertest.
+**Tech Stack:** NestJS 11.1 · `@nestjs/throttler` 6.8.0 · `@nest-lab/throttler-storage-redis` 1.2.0 · ioredis 6.0.0 (already installed; `default === Redis`) · tarn 3.1 (connection pool) · Redis 8 · Jest 30 + supertest.
 
 **Spec:** `docs/superpowers/specs/2026-12-16-request-throttling-design.md`
 
@@ -27,7 +29,8 @@
   - `POST /auth/email/start` and `POST /auth/find-email` together: 3 a minute per address, always the address.
 - **Counting rules:**
   - Only wrong passwords count. An email with no password login counts like a wrong password.
-  - The check and the count are one atomic Redis step, before the database lookup and argon2.
+  - Every read-then-write on the counters is one optimistic transaction (`WATCH`, read, decide, `MULTI`/`EXEC`), on a connection no one else is using, retried from the read when `EXEC` answers `null`. No Lua in our code.
+  - It runs before the database lookup and argon2.
   - A refused attempt counts nothing.
   - A right password gives back its count (subtract from address and email, delete email + address).
   - A completed password reset deletes the email counter and the email + address counter of the reset's own address.
@@ -49,7 +52,8 @@
   - the request limit lets the request through and logs;
   - the password counters answer 503;
   - a reset still succeeds and logs.
-  - The client has no offline queue and a command timeout of 300 ms. It is not awaited at startup.
+  - Every connection has no offline queue, and a connect and a command timeout of 300 ms. None is awaited at startup.
+  - A transaction that loses 20 times counts as "unavailable".
 - **Rate-limit Redis:** its own docker-compose service, `maxmemory 256mb`, `maxmemory-policy volatile-ttl`, no persistence. BullMQ's Redis is never touched.
 - **Env defaults:**
 
@@ -80,11 +84,12 @@
 
 ## Review Focus
 
-1. **Wrong guesses arriving together at the limit.** Twenty parallel wrong attempts against a limit of 3 let exactly 3 through. The test is in Task 1's e2e.
+1. **Wrong guesses arriving together at the limit.** Twenty parallel wrong attempts against a limit of 3 let exactly 3 through. The test is in Task 1's e2e. (On a shared connection, `WATCH` lets all 20 through: measured.)
 2. **A give-back racing a counter's expiry.** It never leaves a key without an expiry and never leaves a negative count, which would lock someone out forever. The test is in Task 1's e2e.
-3. **The Redis storage not recognising our ioredis client.** It checks with `instanceof Redis`. If that check failed, the storage would silently open its own connection to `localhost:6379`, which is BullMQ's Redis. It must call our client. The test is a Task 3 unit test with a real `new Redis({ lazyConnect: true })`.
-4. **An `Authorization` header that isn't a valid access token.** A refresh token, an expired token, `Basic …` or a bare `Bearer` is counted by address and never causes a 500. The test is a Task 3 unit test.
-5. **One caller written several ways.** `Jane@Acme.com` and `jane@acme.com`, `::ffff:203.0.113.9` and `203.0.113.9`, and two IPv6 addresses in one `/64` each count as one caller. The tests are the Task 1 unit tests (`callerAddress`) and Task 2's e2e (the email case).
+3. **A pooled connection reused after a failure, or after a reconnect.** It could carry someone else's `WATCH`, or have silently lost its own. A failed connection is closed and never lent again, and pooled connections don't reconnect. The tests are Task 1 unit tests.
+4. **The Redis storage not recognising our ioredis client.** It checks with `instanceof Redis`. If that check failed, the storage would silently open its own connection to `localhost:6379`, which is BullMQ's Redis. It must call our client. The test is a Task 3 unit test with a real `new Redis({ lazyConnect: true })`.
+5. **An `Authorization` header that isn't a valid access token.** A refresh token, an expired token, `Basic …` or a bare `Bearer` is counted by address and never causes a 500. The test is a Task 3 unit test.
+6. **One caller written several ways.** `Jane@Acme.com` and `jane@acme.com`, `::ffff:203.0.113.9` and `203.0.113.9`, and two IPv6 addresses in one `/64` each count as one caller. The tests are the Task 1 unit tests (`callerAddress`) and Task 2's e2e (the email case).
 
 ---
 
@@ -95,6 +100,7 @@
   - `src/rate-limit/rate-limit.constants.ts`
   - `src/rate-limit/rate-limit-settings.ts`
   - `src/rate-limit/caller-address.ts`
+  - `src/rate-limit/redis-transaction.service.ts`
   - `src/rate-limit/password-attempts.service.ts`
   - `src/rate-limit/rate-limit.module.ts`
 - Modify:
@@ -102,30 +108,37 @@
   - `src/app.module.ts` (import `RateLimitModule`)
   - `docker-compose.yml`
   - `.env.example`
-  - `package.json` and `package-lock.json` (`npm install @nestjs/throttler@^6.8.0`)
-- Local only (not tracked): `.env`, `.env.test`
+  - `package.json` and `package-lock.json` (`npm install @nestjs/throttler@^6.8.0 tarn@^3.1.2`)
+- Local only (not tracked): `.env`, `.env.test` (their rows are already there from the first version)
+- **Back unchanged from `2122785`** (`git checkout 2122785 -- <path>`), already explained to the user: `caller-address.ts`, `rate-limit-settings.ts`, `env.schema.ts`, `app.module.ts`, `.env.example`, the `redis-rate-limit` service in `docker-compose.yml` (by hand: the BullMQ healthcheck fix stays), and their specs.
 - Test:
   - `src/rate-limit/caller-address.spec.ts`
   - `src/rate-limit/rate-limit-settings.spec.ts`
+  - `src/rate-limit/redis-transaction.service.spec.ts`
   - `src/rate-limit/password-attempts.service.spec.ts`
+  - `src/rate-limit/rate-limit.module.spec.ts`
   - `src/config/env.schema.spec.ts`
   - `test/rate-limit.e2e-spec.ts` (new)
 
 **Interfaces:**
 - Produces:
   - `rate-limit.constants.ts`:
-    - the tokens `RATE_LIMIT_REDIS = 'RATE_LIMIT_REDIS'` and `RATE_LIMIT_SETTINGS = 'RATE_LIMIT_SETTINGS'`
+    - the tokens `RATE_LIMIT_REDIS = 'RATE_LIMIT_REDIS'` (the shared client), `RATE_LIMIT_REDIS_POOL = 'RATE_LIMIT_REDIS_POOL'` and `RATE_LIMIT_SETTINGS = 'RATE_LIMIT_SETTINGS'`
     - `REQUEST_WINDOW_MS = 60_000`
     - `SIGN_IN_ADDRESS_WINDOW_MS = 60_000`
     - `SIGN_IN_EMAIL_AND_ADDRESS_WINDOW_MS = 86_400_000`
     - `SIGN_IN_EMAIL_WINDOW_MS = 86_400_000`
     - `PROOF_WINDOW_MS = 900_000`
-    - `REDIS_COMMAND_TIMEOUT_MS = 300`
+    - `REDIS_COMMAND_TIMEOUT_MS = 300` and `REDIS_CONNECT_TIMEOUT_MS = 300`
+    - `REDIS_POOL_SIZE = 10` and `REDIS_POOL_WAIT_MS = 1_000`
+    - `REDIS_TRANSACTION_MAX_TRIES = 20`
   - `rate-limit-settings.ts`:
     - `interface RateLimitSettings { keyPrefix: string; requestsPerMinute: number; sendsPerMinute: number; signInFailuresPerAddress: number; signInFailuresPerEmailAndAddress: number; signInFailuresPerEmail: number; proofFailuresPerAccount: number }`
     - `buildRateLimitSettings(config: ConfigService<Env, true>): RateLimitSettings`
   - `caller-address.ts`: `callerAddress(ip: string | undefined): string`
-  - `PasswordAttemptsService`, constructed with `(@Inject(RATE_LIMIT_REDIS) redis: Redis, @Inject(RATE_LIMIT_SETTINGS) settings: RateLimitSettings)`:
+  - `RedisTransactionService`, constructed with `(@Inject(RATE_LIMIT_REDIS_POOL) pool: Pool<Redis>)`:
+    - `run<Result>(watchedKeys: string[], work: (redis: Redis, transaction: ChainableCommander) => Promise<Result>): Promise<Result>`
+  - `PasswordAttemptsService`, constructed with `(transactions: RedisTransactionService, @Inject(RATE_LIMIT_REDIS) redis: Redis, @Inject(RATE_LIMIT_SETTINGS) settings: RateLimitSettings)`:
     - `reserveSignIn(email: string, ip: string): Promise<void>`
     - `giveBackSignIn(email: string, ip: string): Promise<void>`
     - `reserveProof(accountId: string): Promise<void>`
@@ -133,17 +146,15 @@
     - `clearAfterReset(email: string, ip: string): Promise<void>`
   - `rate-limit.module.ts`:
     - `buildRateLimitRedis(config: ConfigService<Env, true>): Redis`
-    - `RateLimitModule`, which provides and exports `RATE_LIMIT_REDIS`, `RATE_LIMIT_SETTINGS` and `PasswordAttemptsService`, and quits the client in `onApplicationShutdown`
+    - `buildRateLimitRedisPool(config: ConfigService<Env, true>): Pool<Redis>`
+    - `RateLimitModule`, which provides all of the above, exports `RATE_LIMIT_REDIS`, `RATE_LIMIT_SETTINGS` and `PasswordAttemptsService`, and in `onApplicationShutdown` destroys the pool and disconnects the client (`disconnect`, not `quit`, which rejects while Redis is down)
 
 - [ ] **Step 0: Teach, then wait for "apply".** Cover:
-  - Redis as a shared, in-memory key/value store;
-  - `INCR` and `PEXPIRE`;
-  - why a Lua script is atomic, and why check-then-count must be one step;
-  - ioredis and `eval`;
-  - a Nest provider factory (`useFactory` with `inject`) and string tokens (like `PHONE_VERIFIER`);
-  - `OnApplicationShutdown`;
-  - `maxmemory-policy volatile-ttl` against BullMQ's `noeviction`;
-  - why the e2e overrides `RATE_LIMIT_SETTINGS`.
+  - optimistic against pessimistic locking, next to this repo's conditional writes (`updateMany` and its count);
+  - `WATCH`, `MULTI`, `EXEC`, and what `EXEC` answering `null` means;
+  - why `WATCH` needs a connection of its own (the measured 20 of 20), and what a pool does;
+  - the retry loop, why it ends, and why the work inside it must have no side effects;
+  - what a rule looks like now, and how a new one would be added.
 
 - [ ] **Step 1: Write the failing unit tests**
   - **`caller-address.spec.ts`:**
@@ -157,15 +168,26 @@
     - the defaults are the table's: host `'localhost'`, port `6380`, prefix `'inventra-rl'`, 100 / 3 / 10 / 10 / 100 / 5;
     - a missing `RATE_LIMIT_REDIS_PASSWORD` fails with an issue on that path;
     - `'0'` or a negative limit fails.
-  - **`password-attempts.service.spec.ts`:** use `redis = { eval: jest.fn() }`, settings with limits 10 / 10 / 100 / 5 and `keyPrefix: 'rl'`, and `const emailHash = sha256hex('jane@acme.com')`.
-    - `reserveSignIn('jane@acme.com', '203.0.113.9')` calls `eval(RESERVE_SCRIPT, 3, 'rl:pw:address:203.0.113.9', `rl:pw:pair:${emailHash}:203.0.113.9`, `rl:pw:email:${emailHash}`, 10, 60000, 10, 86400000, 100, 86400000)` and resolves when the script returns `0`.
-    - The script returning `35_001` (ms) → rejects `toMatchObject({ name: 'RateLimitedError', message: 'Too many sign-in attempts', retryAfterSeconds: 36 })`.
-    - `eval` rejecting (`new Error('Command timed out')`) → rejects `{ name: 'UnavailableError', message: 'Sign-in is temporarily unavailable' }`.
-    - `giveBackSignIn` calls `eval(GIVE_BACK_SCRIPT, 3, <address key>, <email key>, <pair key>, 2)`: two counters to subtract from, then one to delete. When `eval` rejects → the same `UnavailableError`.
-    - `reserveProof('account-1')` → `eval(RESERVE_SCRIPT, 1, 'rl:pw:proof:account-1', 5, 900000)`. A wait → `{ name: 'RateLimitedError', message: 'Too many password attempts' }`. A rejection → `{ name: 'UnavailableError', message: 'Password check is temporarily unavailable' }`.
-    - `giveBackProof('account-1')` → `eval(GIVE_BACK_SCRIPT, 1, 'rl:pw:proof:account-1', 1)`.
-    - `clearAfterReset('jane@acme.com', '203.0.113.9')` → `eval(GIVE_BACK_SCRIPT, 2, <email key>, <pair key>, 0)`. When `eval` rejects, it **resolves** and logs once (spy on `Logger.prototype.error`).
-    - Every key in every call starts with `'rl:'`, and no key contains `'jane@acme.com'`.
+  - **`redis-transaction.service.spec.ts`** (a stub pool lending stub connections):
+    - It calls `watch(...keys)`, then `work(redis, transaction)`, then `exec()`, on one borrowed connection, and resolves with what `work` returned.
+    - `exec` answering `null` twice, then `[]` → `work` ran 3 times; the last run's result is returned.
+    - `exec` always `null` → rejects after exactly 20 tries.
+    - `work` queueing nothing → `exec` still runs.
+    - `exec` answering `[[new Error('WRONGTYPE')]]` → rejects with that error.
+    - `watch`, `work` or `exec` rejecting → the connection is `disconnect`ed, then released, and the error comes through.
+    - Every borrowed connection is released exactly once, on every path.
+  - **`password-attempts.service.spec.ts`:** a stub `run` that calls `work` with a fake `redis` (`get`, `pttl` from a table of counts) and a fake `transaction` that records its writes; limits 10 / 10 / 100 / 5, `keyPrefix: 'rl'`, `emailHash = sha256hex('jane@acme.com')`.
+    - `reserveSignIn('jane@acme.com', '203.0.113.9')` watches `rl:pw:address:203.0.113.9`, `rl:pw:pair:${emailHash}:203.0.113.9` and `rl:pw:email:${emailHash}`.
+    - Address 3, pair missing, email 37 → writes exactly `incr` on all three, plus `pexpire(pair, 86400000)`.
+    - Address 10 with 35_001 ms left → no writes, and rejects `{ name: 'RateLimitedError', message: 'Too many sign-in attempts', retryAfterSeconds: 36 }`.
+    - Two full counters → the longer wait.
+    - A full counter with no expiry (`pttl` −1) → its only write is `pexpire` with its own window, and that window is the wait.
+    - `giveBackSignIn`: address 4 and email 1 → `decr(address)`, `del(email)`, `del(pair)`; a missing address or email → no write for it.
+    - `reserveProof('account-1')` / `giveBackProof('account-1')`: the same rules on `rl:pw:proof:account-1`, 5 and 900000, message `'Too many password attempts'`.
+    - `run` rejecting → `UnavailableError`, `'Sign-in is temporarily unavailable'` or `'Password check is temporarily unavailable'`, for a reserve and for a give-back, and one logged error with no email, address or account in it.
+    - `clearAfterReset` → one `redis.del(<email key>, <pair key>)` on the shared client. When it rejects, it **resolves** and logs once.
+    - Every key starts with `'rl:'`, and none contains `'jane@acme.com'`.
+  - **`rate-limit.module.spec.ts`:** the client's options and its one `'error'` listener; the pool's connections use the same options plus `lazyConnect` and a `retryStrategy` that returns `null`; the pool refuses a connection whose `status` isn't `'ready'`; shutdown destroys the pool and disconnects the client.
 
 - [ ] **Step 2: Run them to make sure they fail**
 
@@ -174,63 +196,42 @@ Expected: FAIL, because `Cannot find module './caller-address'` and the others d
 
 - [ ] **Step 3: Implement**
   - **The constants and settings**, as above.
-  - **`callerAddress`:** `normalizeIp` from `@nestjs/throttler`, after `npm install @nestjs/throttler@^6.8.0`.
-  - **`PasswordAttemptsService`:**
-    - `RESERVE_SCRIPT` and `GIVE_BACK_SCRIPT` are module constants in the service file, run with `redis.eval`.
-    - Error mapping is as in the tests. A `RateLimitedError` thrown by our own code passes through untouched; only a Redis failure becomes the `UnavailableError`.
-    - The two scripts are the algorithm, so here they are as written:
+  - **`callerAddress`:** `normalizeIp` from `@nestjs/throttler`, after the `npm install` above.
+  - **`RedisTransactionService.run`**, the algorithm:
 
-```lua
--- RESERVE_SCRIPT. KEYS: the counters. ARGV: limit1, window1(ms), limit2, window2, …
--- Returns 0 (counted on every key) or the wait in ms (nothing counted).
-local wait = 0
-for i, key in ipairs(KEYS) do
-  local limit = tonumber(ARGV[i * 2 - 1])
-  local count = tonumber(redis.call('GET', key) or '0')
-  if count >= limit then
-    local ttl = redis.call('PTTL', key)
-    if ttl < 1 then
-      ttl = tonumber(ARGV[i * 2])
-      redis.call('PEXPIRE', key, ttl) -- self-heal a key without expiry
-    end
-    if ttl > wait then wait = ttl end
-  end
-end
-if wait > 0 then return wait end
-for i, key in ipairs(KEYS) do
-  if redis.call('INCR', key) == 1 then
-    redis.call('PEXPIRE', key, ARGV[i * 2])
-  end
-end
-return 0
+```ts
+for (let tries = 1; tries <= REDIS_TRANSACTION_MAX_TRIES; tries++) {
+  const redis = await this.pool.acquire().promise;
+  try {
+    await redis.watch(...watchedKeys);
+    const transaction = redis.multi();
+    const result = await work(redis, transaction); // reads now, queues writes
+    const replies = await transaction.exec();
+    if (replies !== null) {
+      // throw the first command error, if any
+      return result;
+    }
+    // null: a watched key changed. Nothing was written; read again.
+  } catch (error) {
+    redis.disconnect(); // unknown state: never lend it again
+    throw error;
+  } finally {
+    this.pool.release(redis);
+  }
+}
+throw new Error(…);
 ```
 
-```lua
--- GIVE_BACK_SCRIPT. KEYS[1..ARGV[1]]: subtract one (keeps the expiry; never
--- below zero; never creates a key). The rest of KEYS: delete.
-local subtract = tonumber(ARGV[1])
-for i, key in ipairs(KEYS) do
-  if i <= subtract then
-    local count = tonumber(redis.call('GET', key) or '0')
-    if count > 1 then
-      redis.call('DECR', key)
-    elseif count == 1 then
-      redis.call('DEL', key)
-    end
-  else
-    redis.call('DEL', key)
-  end
-end
-return 0
-```
-
-  - **`buildRateLimitRedis`:** `new Redis({ host, port, password, enableOfflineQueue: false, commandTimeout: REDIS_COMMAND_TIMEOUT_MS })`, with an `'error'` listener that logs through a Nest `Logger` (so ioredis never prints "Unhandled error event").
+  - The class comment says `work` can run several times, so it only reads, queues and returns; the caller throws after `run` returns.
+  - **`PasswordAttemptsService`:** the rules in TypeScript, as in the tests. Only a failure of `run` becomes the `UnavailableError`; our own `RateLimitedError` is thrown after it.
+  - **`buildRateLimitRedisPool`:** `new Pool<Redis>({ create, validate, destroy, min: 0, max: REDIS_POOL_SIZE, propagateCreateError: true, acquireTimeoutMillis: REDIS_POOL_WAIT_MS, … })`. `create` opens a client with `lazyConnect: true` and awaits `connect()`.
+  - **`buildRateLimitRedis`:** `new Redis({ host, port, password, enableOfflineQueue: false, commandTimeout: REDIS_COMMAND_TIMEOUT_MS, connectTimeout: REDIS_CONNECT_TIMEOUT_MS })`, with an `'error'` listener that logs through a Nest `Logger` (so ioredis never prints "Unhandled error event").
   - **`AppModule`** imports `RateLimitModule`.
   - **`docker-compose.yml`** gets a new `redis-rate-limit` service:
     - `redis:8-alpine`, `container_name: inventra_redis_rate_limit`
     - command `['redis-server', '--requirepass', '${RATE_LIMIT_REDIS_PASSWORD}', '--maxmemory', '256mb', '--maxmemory-policy', 'volatile-ttl', '--save', '', '--appendonly', 'no']`
     - `ports: ['${RATE_LIMIT_REDIS_PORT}:6379']`
-    - the same healthcheck as `redis`, and no volume
+    - the same healthcheck as `redis` (`REDISCLI_AUTH`), and no volume
   - **`.env.example`:** the new rows, with a comment on why it's a separate Redis.
 
 - [ ] **Step 4: Run the unit tests to make sure they pass**
@@ -245,21 +246,21 @@ Expected: PASS. Then `npx tsc --noEmit` is clean, and `npx eslint --no-fix` on t
   - **Cases:**
     - 20 parallel `reserveSignIn('race@e2e.test', '203.0.113.20')` calls → exactly 3 fulfilled and 17 `RateLimitedError`. The pair key reads `'3'`, with `0 < PTTL ≤ 86_400_000`.
     - After the pair is full, 5 more reserves are refused, and the email key still reads `'3'` (a refused attempt counts nothing).
+    - 100 parallel `reserveSignIn` on **one email from 100 addresses** against the email limit of 6 → exactly 6 fulfilled and 94 `RateLimitedError` (none `UnavailableError`): the retries are enough.
     - `reserveProof`, then `DEL` its key, then `giveBackProof` → `EXISTS` is 0, so a give-back never creates a key.
+    - A counter that expires **between the read and `EXEC`** (through `RedisTransactionService.run`, waiting inside `work`) → `work` runs again and no key is left without an expiry.
     - `reserveSignIn` with a fresh email from two addresses, then `clearAfterReset` from the first → the email key and the first address's pair key are gone; the second address's pair key is still there.
     - The address key's `PTTL` is ≤ 60_000 and the proof key's is ≤ 900_000.
-  - **Local env (Claude, values never printed):**
-    - append the new rows to `.env` and `.env.test`, with **one** generated `RATE_LIMIT_REDIS_PASSWORD` shared by both;
-    - `.env.test` gets `RATE_LIMIT_PREFIX=inventra-test-rl` and every limit at `100000`, so the 19 existing suites, which all send from 127.0.0.1, never trip them.
+  - **Local env:** the rows are already in `.env` and `.env.test`. Check that they're there; never print them.
 
-- [ ] **Step 6: Explain the production diff file by file, then hand over.** The human runs `docker compose up -d redis-rate-limit`, then `npm run test:e2e 2>&1 | tee e2e.log`, then says "done".
+- [ ] **Step 6: Explain the production diff file by file, then hand over.** Files that come back unchanged get one line. The human runs `docker compose up -d redis-rate-limit` (already running, so it only confirms), then `npm run test:e2e 2>&1 | tee e2e.log`, then says "done".
 Expected: every suite green, including the new one. Record only the measured `Tests:` line.
 
 - [ ] **Step 7: Commit and push**
 
 ```bash
 git add src/rate-limit src/config/env.schema.ts src/config/env.schema.spec.ts src/app.module.ts docker-compose.yml .env.example package.json package-lock.json test/rate-limit.e2e-spec.ts
-git commit -m "feat(rate-limit): a Redis of its own and atomic wrong-password counters"
+git commit -m "feat(rate-limit): a Redis of its own and wrong-password counters with optimistic locking"
 git push origin main
 ```
 

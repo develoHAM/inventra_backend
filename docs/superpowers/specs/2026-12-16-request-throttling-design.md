@@ -1,7 +1,7 @@
 # Request Throttling: Design
 
 **Date:** 2026-12-16
-**Status:** the user's decisions, 2026-12-16: what to protect against; option C for sign-in guessing (Way 1 and Way 2 both covered); no request from one device may lock out another for longer than a minute, so the per-address windows are short; the "known device" pass rejected; build approach A (`@nestjs/throttler` with Redis storage for requests, our own Redis counters for wrong passwords). After the builder check: the email + address window is 24 hours and a completed password reset clears the email's counters; when Redis is down the request limit lets requests through and the password counters refuse; the counters get a Redis of their own. The numbers marked "my call" were proposed by Claude and accepted with the plan ("looks right"). Claude owns every test; the user reviews the production code only.
+**Status:** the user's decisions, 2026-12-16: what to protect against; option C for sign-in guessing (Way 1 and Way 2 both covered); no request from one device may lock out another for longer than a minute, so the per-address windows are short; the "known device" pass rejected; build approach A (`@nestjs/throttler` with Redis storage for requests, our own Redis counters for wrong passwords). After the builder check: the email + address window is 24 hours and a completed password reset clears the email's counters; when Redis is down the request limit lets requests through and the password counters refuse; the counters get a Redis of their own. The numbers marked "my call" were proposed by Claude and accepted with the plan ("looks right"). Claude owns every test; the user reviews the production code only. **2026-12-22: the user replaced the Lua scripts with optimistic locking** (`WATCH`, `MULTI`, `EXEC`), so the counting rules are TypeScript and can take on more complex business logic later. The first Task 1 (`2122785`) was reverted (`9e2cc93`); nothing else in the design changed.
 
 ---
 
@@ -59,7 +59,7 @@ Refused: **429** `{ statusCode: 429, message: 'Too many requests', retryAfterSec
 - **The limit revealing whether an email exists**: same counting, same 429, same 401 for an unknown email as for a known one.
 - **A refused request costing a database query or an argon2 hash**: the request limit runs before `JwtAuthGuard` (which reads the database on every request) and the password counters run before the login lookup.
 - **Counting by something the caller can make up**: a device ID, an app ID, an `X-Forwarded-For` header the server didn't get from its own proxy.
-- **Two guesses at the same moment both getting through on "9 of 10"**: the check and the count are one atomic Redis step.
+- **Two guesses at the same moment both getting through on "9 of 10"**: the count is saved only if no counter changed since it was read; otherwise the attempt reads again and decides again.
 
 ## Constraints
 
@@ -105,6 +105,21 @@ Addresses can be cheap (a rented IPv6 block looks like thousands of machines), w
 
 **Where the counts live** (the user picked **a Redis of their own**): BullMQ (the `notifications` queue: pushes and emails) needs its Redis never to drop a key (`maxmemory-policy noeviction`, per BullMQ's production guide), and wrong guesses on made-up emails can create counters faster than they expire. On the shared Redis a large attack would fill its memory and stop the queue. A separate Redis with a memory cap that drops the counters closest to expiring can't hurt the queue; in the worst case some counters reset early.
 
+**Keeping the counts exact when guesses arrive together** (the user picked **optimistic locking**):
+
+| | Approach | Trade-off |
+|---|---|---|
+| **optimistic locking ✓** | **`WATCH` the counters, read them, decide in TypeScript, save with `MULTI`/`EXEC`; if a counter changed meanwhile, start over** | **the rules are ordinary TypeScript, free to grow; three round trips instead of one, retries when guesses collide, and each transaction needs a connection of its own** |
+| Lua script ✗ | the check and the count run inside Redis | one round trip and no retries; every rule has to be written in Lua (built first, then rolled back by the user) |
+
+**The connections for it** (proposed by Claude, approved by the user 2026-12-23: **a pool, with `tarn`**). `WATCH` belongs to a connection, and the app's requests normally share one. Measured on our Redis with a limit of 3 and 20 guesses at once: on a shared connection all 20 got through; with a pool, exactly 3.
+
+| | Approach | Trade-off |
+|---|---|---|
+| **pool ✓** | **up to 10 connections, lent to one transaction at a time (`tarn`, the pool Knex uses)** | **what Redis's own docs recommend for `WATCH`; one small new dependency. Chosen over `generic-pool` (last release January 2023), which, with Redis down, kept retrying for the full second (868 connection attempts) instead of failing at once with the real error** |
+| a new connection per attempt | nothing to manage | a connect and a login on every sign-in, and no ceiling during an attack |
+| one extra connection, one transaction at a time | no dependency | one slow answer holds up every sign-in behind it |
+
 **How to build it** (the user picked **A**):
 
 | | Approach | Trade-off |
@@ -127,7 +142,9 @@ Addresses can be cheap (a rented IPv6 block looks like thousands of machines), w
 
 - **A new service in `docker-compose.yml`** beside the BullMQ one: its own password and port, `maxmemory` capped (256 MB, my call) and `maxmemory-policy volatile-ttl`, which, when memory is full, drops the keys closest to expiring (every rate-limit key has an expiry). No persistence (my call): counts last a minute to a day, and a restart only resets limits.
 - **New env** `RATE_LIMIT_REDIS_HOST` / `RATE_LIMIT_REDIS_PORT` / `RATE_LIMIT_REDIS_PASSWORD` (`.env.example`, `.env.test`).
-- **One ioredis client** (ioredis ^6 is already a dependency) for it, shared by the throttler's storage and the password counters, closed when the app shuts down. Its keys carry a prefix from a new env `RATE_LIMIT_PREFIX` (default `inventra-rl`; `.env.test` uses its own, as `BULLMQ_PREFIX` does), so the e2e never shares counts with the dev server.
+- **One shared ioredis client** (ioredis ^6 is already a dependency) for single commands: the throttler's storage, and clearing the counters after a reset.
+- **A pool of up to 10 connections** for the counters' transactions, opened when first needed. A connection that fails or times out is closed and never lent again, and pooled connections never reconnect on their own: a reconnect would silently lose the `WATCH`.
+- The client and the pool are closed when the app shuts down. Every key carries a prefix from a new env `RATE_LIMIT_PREFIX` (default `inventra-rl`; `.env.test` uses its own, as `BULLMQ_PREFIX` does), so the e2e never shares counts with the dev server.
 - **Fails fast:** no offline queue and a short command timeout (a fraction of a second; the exact value is the builder's), so an unreachable or slow Redis turns into an error at once instead of a request that hangs. What each half does with that error is in §3 and §4.
 - BullMQ's Redis and connection are unchanged.
 - The human starts the new container (`docker compose up -d`) before running the app or the e2e.
@@ -154,12 +171,18 @@ Addresses can be cheap (a rented IPv6 block looks like thousands of machines), w
   - `pw:proof:<accountId>` (5, 15 min)
   Emails are hashed (my call), so Redis never holds a list of the emails people tried. The IP is normalized with the throttler package's exported `normalizeIp`, so both halves agree on what "an address" is.
 - **Windows:** fixed, starting at a counter's first counted attempt (`PEXPIRE` when it becomes 1). When full, the caller waits until it expires; `retryAfterSeconds` = the longest remaining time among the full counters, rounded up.
-- **Reserve, atomically (one Lua script):** if **any** of the given counters is already at its limit, count nothing and return "blocked" with the wait; otherwise add 1 to **every** counter and return "allowed". A refused attempt adds nothing, so one machine hammering a full pair counter can't push the email counter towards 100.
-- **Give back** when the password is right: subtract the reservation from the address and email counters (never below zero, never resurrecting an expired key) and delete the pair counter.
+- **Transactions** (`RedisTransactionService`, optimistic locking), on a pooled connection:
+  1. `WATCH` the counters.
+  2. Read them and decide, in TypeScript, queueing the writes.
+  3. `EXEC`. Redis saves all the writes, or none if a watched counter changed, expired or was deleted since step 1. In that case, start over from step 1.
+  - A decision that writes nothing still runs `EXEC`, which confirms that what it read was still true.
+  - It gives up after 20 tries (approved by the user; the most seen was 7, with 300 guesses at one email at once) and is treated like Redis being unavailable. Tries can't pile up for long: once a counter is full, nobody writes to it any more.
+- **Reserve** (one transaction): if **any** of the given counters is already at its limit, count nothing and return "blocked" with the wait; otherwise add 1 to **every** counter and return "allowed". A refused attempt adds nothing, so one machine hammering a full pair counter can't push the email counter towards 100.
+- **Give back** (one transaction) when the password is right: subtract the reservation from the address and email counters (never below zero, never resurrecting an expired key) and delete the pair counter.
 - **Login** (`AuthService.login`): the controller passes the caller's IP (Nest's `@Ip()`). Reserve the three counters **first**, before the lookup. A blocked reservation throws `RateLimitedError('Too many sign-in attempts', seconds)`. Then the lookup and argon2 as today. Give back right after argon2 says the password is right, before the deleted-account and session checks. Unknown email or no password: no give-back, the same 401 as today.
 - **The proof** (`OwnerProofService.prove`, password branch): after finding the password login (an account without one keeps its 400, uncounted), reserve `pw:proof:<accountId>`. Blocked throws `RateLimitedError('Too many password attempts', seconds)`. Give back when argon2 says right. The social branch is untouched.
 - **A completed password reset** (`AccountRecoveryService`, `POST /auth/reset-password`): after the reset commits, delete `pw:email:<sha256(email)>` and `pw:pair:<sha256(email)>:<the reset's normalized IP>`; the controller passes the IP. Attackers' pair counters from other addresses stay. If Redis is down at that moment the reset still succeeds and the error is logged (my call: the reset is the important part, and the counters expire on their own).
-- **Redis unreachable or slow** during a reserve or a give-back: refuse with `UnavailableError` (503), `'Sign-in is temporarily unavailable'` at login, `'Password check is temporarily unavailable'` at the proof (my call on the texts). Password sign-in and the password proof pause; social sign-in, refresh and everything signed in keep working.
+- **Redis unreachable or slow, or 20 tries used up,** during a reserve or a give-back: refuse with `UnavailableError` (503), `'Sign-in is temporarily unavailable'` at login, `'Password check is temporarily unavailable'` at the proof (my call on the texts). Password sign-in and the password proof pause; social sign-in, refresh and everything signed in keep working.
 
 ### 5. Settings
 
@@ -183,8 +206,8 @@ The windows are fixed in code.
 
 ### 6. Tests (Claude owns them)
 
-- **Unit:** the guard's tracker (valid token → account, bad or missing → address, sending → address always), its key (no route in it), the sending skip, the 429 body; the counters service's decisions given Redis replies; login and the proof calling reserve before the lookup and give-back only on a right password.
-- **e2e (real Redis, the only proof of the Lua script):** a new throttling suite with `TRUST_PROXY=1`, sending `X-Forwarded-For` to play different addresses:
+- **Unit:** the guard's tracker (valid token → account, bad or missing → address, sending → address always), its key (no route in it), the sending skip, the 429 body; the transaction service (retry, giving up, never reusing a failed connection); the counters service's decisions given the counts it reads; login and the proof calling reserve before the lookup and give-back only on a right password.
+- **e2e (real Redis, the only proof of the locking):** a new throttling suite with `TRUST_PROXY=1`, sending `X-Forwarded-For` to play different addresses:
   - the 101st request in a minute from one address → 429, `retryAfterSeconds`, `Retry-After`; another address unaffected;
   - two accounts on one address each get their own 100;
   - the 4th send in a minute → 429, across both sending routes;
@@ -200,7 +223,8 @@ The windows are fixed in code.
 
 ## Left to the builder
 
-- Names of the guard, the service, the decorator, the Lua scripts and the ioredis provider; which module owns them.
+- Names of the guard, the service, the decorator, and the ioredis client and pool providers; which module owns them.
 - How the throttling e2e suite clears its own keys between runs (the e2e's `pretest` resets Postgres, not Redis).
 - `X-RateLimit-*` headers: the library's defaults may stay.
 - Docs: `CLAUDE.md`, `STATUS.md`, `.env.example`.
+- The Redis storage library for the request limits (`@nest-lab/throttler-storage-redis`) runs a small Lua script of its own. It stays: it's the library's internals, and none of our rules live in it (my call).
