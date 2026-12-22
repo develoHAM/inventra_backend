@@ -43,40 +43,6 @@ services:
       timeout: 5s
       retries: 5
 
-  # Rate-limit counters only, never BullMQ's queue: BullMQ needs a Redis that
-  # never drops a key (noeviction); this one is capped and, when full, drops
-  # the counters closest to expiring. Nothing is saved to disk: counts last a
-  # minute to a day, and a restart only resets limits.
-  redis-rate-limit:
-    image: redis:8-alpine
-    container_name: inventra_redis_rate_limit
-    restart: unless-stopped
-    command:
-      [
-        'redis-server',
-        '--requirepass',
-        '${RATE_LIMIT_REDIS_PASSWORD}',
-        '--maxmemory',
-        '256mb',
-        '--maxmemory-policy',
-        'volatile-ttl',
-        '--save',
-        '',
-        '--appendonly',
-        'no',
-      ]
-    ports:
-      - '${RATE_LIMIT_REDIS_PORT}:6379'
-    # redis-cli reads its password from REDISCLI_AUTH; the container needs it
-    # set, or the healthcheck pings without one and is refused
-    environment:
-      REDISCLI_AUTH: '${RATE_LIMIT_REDIS_PASSWORD}'
-    healthcheck:
-      test: ['CMD-SHELL', 'redis-cli ping | grep PONG']
-      interval: 5s
-      timeout: 5s
-      retries: 5
-
   minio:
     image: minio/minio
     container_name: inventra_minio

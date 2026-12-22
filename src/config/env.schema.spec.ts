@@ -5,7 +5,6 @@ describe('validateEnv — provider selection and secrets', () => {
   const baseEnv = {
     NODE_ENV: 'test',
     REDIS_PASSWORD: 'redis-password',
-    RATE_LIMIT_REDIS_PASSWORD: 'rl-password',
     DATABASE_URL: 'postgresql://user:pass@localhost:5432/inventra_test',
     JWT_ACCESS_SECRET: 'a'.repeat(32),
     JWT_REFRESH_SECRET: 'b'.repeat(32),
@@ -221,72 +220,6 @@ describe('validateEnv — provider selection and secrets', () => {
           `${name}: required when SOCIAL_VERIFIER=real`,
         );
       }
-    });
-  });
-
-  describe('rate limits (a Redis of their own)', () => {
-    it('defaults: the rate-limit Redis on localhost:6380, prefix inventra-rl, the agreed limits', () => {
-      const env = validateEnv({ ...baseEnv });
-
-      expect(env.RATE_LIMIT_REDIS_HOST).toBe('localhost');
-      expect(env.RATE_LIMIT_REDIS_PORT).toBe(6380);
-      expect(env.RATE_LIMIT_PREFIX).toBe('inventra-rl');
-      expect(env.RATE_LIMIT_REQUESTS_PER_MINUTE).toBe(100);
-      expect(env.RATE_LIMIT_SENDS_PER_MINUTE).toBe(3);
-      expect(env.SIGN_IN_FAILURES_PER_ADDRESS).toBe(10);
-      expect(env.SIGN_IN_FAILURES_PER_EMAIL_AND_ADDRESS).toBe(10);
-      expect(env.SIGN_IN_FAILURES_PER_EMAIL).toBe(100);
-      expect(env.PROOF_FAILURES_PER_ACCOUNT).toBe(5);
-    });
-
-    it('reads every value from the environment, as numbers', () => {
-      const env = validateEnv({
-        ...baseEnv,
-        RATE_LIMIT_REDIS_HOST: 'rate-limit.internal',
-        RATE_LIMIT_REDIS_PORT: '6390',
-        RATE_LIMIT_PREFIX: 'inventra-staging-rl',
-        RATE_LIMIT_REQUESTS_PER_MINUTE: '200',
-        RATE_LIMIT_SENDS_PER_MINUTE: '4',
-        SIGN_IN_FAILURES_PER_ADDRESS: '11',
-        SIGN_IN_FAILURES_PER_EMAIL_AND_ADDRESS: '12',
-        SIGN_IN_FAILURES_PER_EMAIL: '130',
-        PROOF_FAILURES_PER_ACCOUNT: '6',
-      });
-
-      expect(env.RATE_LIMIT_REDIS_HOST).toBe('rate-limit.internal');
-      expect(env.RATE_LIMIT_REDIS_PORT).toBe(6390);
-      expect(env.RATE_LIMIT_PREFIX).toBe('inventra-staging-rl');
-      expect(env.RATE_LIMIT_REQUESTS_PER_MINUTE).toBe(200);
-      expect(env.RATE_LIMIT_SENDS_PER_MINUTE).toBe(4);
-      expect(env.SIGN_IN_FAILURES_PER_ADDRESS).toBe(11);
-      expect(env.SIGN_IN_FAILURES_PER_EMAIL_AND_ADDRESS).toBe(12);
-      expect(env.SIGN_IN_FAILURES_PER_EMAIL).toBe(130);
-      expect(env.PROOF_FAILURES_PER_ACCOUNT).toBe(6);
-    });
-
-    it('requires the rate-limit Redis password, naming it', () => {
-      const withoutPassword: Record<string, unknown> = { ...baseEnv };
-      delete withoutPassword.RATE_LIMIT_REDIS_PASSWORD;
-
-      expect(() => validateEnv(withoutPassword)).toThrow(
-        /RATE_LIMIT_REDIS_PASSWORD/,
-      );
-    });
-
-    it.each([
-      'RATE_LIMIT_REQUESTS_PER_MINUTE',
-      'RATE_LIMIT_SENDS_PER_MINUTE',
-      'SIGN_IN_FAILURES_PER_ADDRESS',
-      'SIGN_IN_FAILURES_PER_EMAIL_AND_ADDRESS',
-      'SIGN_IN_FAILURES_PER_EMAIL',
-      'PROOF_FAILURES_PER_ACCOUNT',
-    ])('rejects a limit of 0 or below for %s, naming it', (name) => {
-      expect(() => validateEnv({ ...baseEnv, [name]: '0' })).toThrow(
-        new RegExp(name),
-      );
-      expect(() => validateEnv({ ...baseEnv, [name]: '-1' })).toThrow(
-        new RegExp(name),
-      );
     });
   });
 });

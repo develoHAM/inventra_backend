@@ -30,35 +30,6 @@ export const envSchema = z
     REDIS_PASSWORD: z.string().min(1),
     REDIS_PORT: z.coerce.number().int().positive().default(6379),
     BULLMQ_PREFIX: z.string().default('inventra'),
-    // -- Rate limits: a Redis of their own (BullMQ's must never drop a key;
-    // this one drops the counters closest to expiring when it's full) --
-    RATE_LIMIT_REDIS_HOST: z.string().default('localhost'),
-    RATE_LIMIT_REDIS_PORT: z.coerce.number().int().positive().default(6380),
-    RATE_LIMIT_REDIS_PASSWORD: z.string().min(1),
-    RATE_LIMIT_PREFIX: z.string().min(1).default('inventra-rl'),
-    // every route, per account (signed in) or per address
-    RATE_LIMIT_REQUESTS_PER_MINUTE: z.coerce
-      .number()
-      .int()
-      .positive()
-      .default(100),
-    // the routes that send something to someone, per address
-    RATE_LIMIT_SENDS_PER_MINUTE: z.coerce.number().int().positive().default(3),
-    // wrong passwords at sign-in: per address (1 min), per email + address
-    // (24 h), per email (24 h)
-    SIGN_IN_FAILURES_PER_ADDRESS: z.coerce
-      .number()
-      .int()
-      .positive()
-      .default(10),
-    SIGN_IN_FAILURES_PER_EMAIL_AND_ADDRESS: z.coerce
-      .number()
-      .int()
-      .positive()
-      .default(10),
-    SIGN_IN_FAILURES_PER_EMAIL: z.coerce.number().int().positive().default(100),
-    // wrong passwords at "prove it's you", per account (15 min)
-    PROOF_FAILURES_PER_ACCOUNT: z.coerce.number().int().positive().default(5),
     // -- Email (SMTP) --
     SMTP_HOST: z.string().default('localhost'),
     SMTP_PORT: z.coerce.number().int().positive().default(1025),
