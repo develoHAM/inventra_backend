@@ -6,6 +6,7 @@ import {
   RefreshTokenRevokedReason,
 } from '../generated/prisma/enums';
 import { NotificationEvent } from '../notifications/notification-events';
+import type { PasswordAttemptsService } from '../rate-limit/password-attempts.service';
 
 describe('AccountRecoveryService', () => {
   let service: AccountRecoveryService;
@@ -23,6 +24,7 @@ describe('AccountRecoveryService', () => {
   let emailVerification: { consume: jest.Mock };
   let passwordService: { hash: jest.Mock };
   let eventEmitter: { emit: jest.Mock };
+  let passwordAttempts: { clearAfterReset: jest.Mock };
 
   const phone = '01012345678';
   const now = new Date('2026-12-04T10:00:00.000Z');
@@ -66,11 +68,15 @@ describe('AccountRecoveryService', () => {
     emailVerification = { consume: jest.fn().mockResolvedValue(undefined) };
     passwordService = { hash: jest.fn().mockResolvedValue('new-hash') };
     eventEmitter = { emit: jest.fn().mockReturnValue(true) };
+    passwordAttempts = {
+      clearAfterReset: jest.fn().mockResolvedValue(undefined),
+    };
     service = new AccountRecoveryService(
       prisma as any,
       emailVerification as unknown as EmailVerificationService,
       passwordService as any,
       eventEmitter as any,
+      passwordAttempts as unknown as PasswordAttemptsService,
     );
   });
 
@@ -173,6 +179,7 @@ describe('AccountRecoveryService', () => {
       email: 'owner@example.com',
       token: 'reset-token',
       newPassword: 'brand-new-password',
+      ip: '203.0.113.9',
     };
 
     it('hashes the new password BEFORE opening the transaction (keeps it short)', async () => {
@@ -340,6 +347,19 @@ describe('AccountRecoveryService', () => {
       );
     });
 
+    it("clears the sign-in counters of that email and address last (the owner's way back in)", async () => {
+      await service.resetPassword(input);
+
+      expect(passwordAttempts.clearAfterReset).toHaveBeenCalledTimes(1);
+      expect(passwordAttempts.clearAfterReset).toHaveBeenCalledWith(
+        'owner@example.com',
+        '203.0.113.9',
+      );
+      expect(eventEmitter.emit.mock.invocationCallOrder[0]).toBeLessThan(
+        passwordAttempts.clearAfterReset.mock.invocationCallOrder[0],
+      );
+    });
+
     it('resolves with nothing (the route answers 204)', async () => {
       await expect(service.resetPassword(input)).resolves.toBeUndefined();
     });
@@ -356,6 +376,7 @@ describe('AccountRecoveryService', () => {
       expect(tx.deviceToken.deleteMany).not.toHaveBeenCalled();
       expect(tx.account.updateMany).not.toHaveBeenCalled(); // no lock either
       expect(eventEmitter.emit).not.toHaveBeenCalled();
+      expect(passwordAttempts.clearAfterReset).not.toHaveBeenCalled();
       // committed, so the proof stays spent: every attempt costs a new code
       await expect(
         prisma.$transaction.mock.results[0].value,
@@ -374,6 +395,7 @@ describe('AccountRecoveryService', () => {
       expect(tx.accountLoginMethod.findFirst).not.toHaveBeenCalled();
       expect(tx.accountLoginMethod.updateMany).not.toHaveBeenCalled();
       expect(eventEmitter.emit).not.toHaveBeenCalled();
+      expect(passwordAttempts.clearAfterReset).not.toHaveBeenCalled();
     });
 
     it('a failure mid-way rolls everything back and emits nothing', async () => {
@@ -384,6 +406,7 @@ describe('AccountRecoveryService', () => {
         'db down',
       );
       expect(eventEmitter.emit).not.toHaveBeenCalled();
+      expect(passwordAttempts.clearAfterReset).not.toHaveBeenCalled();
     });
   });
 });

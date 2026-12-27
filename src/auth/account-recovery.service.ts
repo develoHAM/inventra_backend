@@ -19,6 +19,7 @@ import {
 import { EventEmitter2 } from '@nestjs/event-emitter';
 import { PasswordService } from './password.service';
 import { COOLDOWN_DAYS } from '../accounts/accounts.service';
+import { PasswordAttemptsService } from '../rate-limit/password-attempts.service';
 
 /** Find-email lookups one number may make per rolling 24 hours. */
 const DAILY_EMAIL_LOOKUP_LIMIT = 5;
@@ -30,6 +31,7 @@ export class AccountRecoveryService {
     private readonly emailVerification: EmailVerificationService,
     private readonly passwordService: PasswordService,
     private readonly eventEmitter: EventEmitter2,
+    private readonly passwordAttempts: PasswordAttemptsService,
   ) {}
 
   /**
@@ -82,12 +84,14 @@ export class AccountRecoveryService {
   /**
    * POST /auth/reset-password: a new password for the proven password login
    * with this email, proven again by a RESET_PASSWORD code. Every session is
-   * logged out and the owner is emailed.
+   * logged out and the owner is emailed. `ip` is the caller's address: its
+   * wrong sign-ins with this email are forgotten.
    */
   async resetPassword(input: {
     email: string;
     token: string;
     newPassword: string;
+    ip: string;
   }): Promise<void> {
     // Slow by design — do it before the transaction holds a connection.
     const passwordHash = await this.passwordService.hash(input.newPassword);
@@ -187,5 +191,9 @@ export class AccountRecoveryService {
       signedOutDeviceTokens: reset.signedOutDeviceTokens,
     };
     this.eventEmitter.emit(NotificationEvent.ACCOUNT_PASSWORD_RESET, event);
+
+    // Whoever filled the sign-in counters, the owner can sign in now. Never
+    // throws: the reset is already saved.
+    await this.passwordAttempts.clearAfterReset(input.email, input.ip);
   }
 }

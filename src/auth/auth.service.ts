@@ -34,6 +34,7 @@ import {
   AccountReuseDetectedEvent,
   NotificationEvent,
 } from '../notifications/notification-events';
+import { PasswordAttemptsService } from '../rate-limit/password-attempts.service';
 
 /** A login method about to be created: the account doesn't exist yet. */
 type NewLoginMethod = Omit<
@@ -53,6 +54,7 @@ export class AuthService {
     private readonly accounts: AccountsService,
     private readonly emailVerification: EmailVerificationService,
     private readonly eventEmitter: EventEmitter2,
+    private readonly passwordAttempts: PasswordAttemptsService,
   ) {}
 
   /**
@@ -302,8 +304,13 @@ export class AuthService {
     return this.startSession(accountId, null);
   }
 
-  async login(dto: LoginDto): Promise<SessionResponse> {
+  /** `ip`: the caller's address; wrong passwords are counted by it and by the email. */
+  async login(dto: LoginDto, ip: string): Promise<SessionResponse> {
     const { email, password } = dto;
+
+    // Counted BEFORE anything is looked up: a blocked caller costs no query
+    // and no argon2, and an unknown email counts like a known one.
+    await this.passwordAttempts.reserveSignIn(email, ip);
 
     const loginMethod = await this.prisma.accountLoginMethod.findFirst({
       where: { email: email, method: 'local' },
@@ -323,6 +330,9 @@ export class AuthService {
     if (!valid) {
       throw new UnauthenticatedError('Invalid credentials');
     }
+
+    // Right password, so not a guess, whatever is decided below.
+    await this.passwordAttempts.giveBackSignIn(email, ip);
 
     const account = loginMethod.account;
     if (account.deletedAt) {

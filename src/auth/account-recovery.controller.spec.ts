@@ -59,18 +59,22 @@ describe('AccountRecoveryController', () => {
       );
     });
 
-    it('maps the body onto the service input', async () => {
+    it("maps the body and the caller's address onto the service input", async () => {
       await expect(
-        controller.resetPassword({
-          email: 'owner@example.com',
-          emailVerificationToken: 'reset-token',
-          newPassword: 'brand-new-password',
-        }),
+        controller.resetPassword(
+          {
+            email: 'owner@example.com',
+            emailVerificationToken: 'reset-token',
+            newPassword: 'brand-new-password',
+          },
+          '203.0.113.9',
+        ),
       ).resolves.toBeUndefined();
       expect(accountRecovery.resetPassword).toHaveBeenCalledWith({
         email: 'owner@example.com',
         token: 'reset-token',
         newPassword: 'brand-new-password',
+        ip: '203.0.113.9',
       });
     });
   });

@@ -331,10 +331,10 @@ Expected: PASS. `npx tsc --noEmit` is clean, and lint on the changed files is cl
 - [ ] **Step 5: Add the HTTP cases to `test/rate-limit.e2e-spec.ts`.** Create the app with `createNestApplication<NestExpressApplication>()` and `app.set('trust proxy', 1)`.
   - Each case sends its own `X-Forwarded-For` address from `203.0.113.0/24`, and each case signs up its **own** account, so no two cases share a counter. The one exception is the reset case, which continues the email-counter case.
   - The helpers' own traffic (`signUp`, email codes) has no `X-Forwarded-For`, so it counts against `127.0.0.1`. Keep it under `requestsPerMinute` or raise that number in `TEST_SETTINGS`: a 429 during setup means the setup went over.
-  - **Way 2:** 4 wrong passwords on 4 different emails from `.31` → the 5th, with a **right** password for a real account, gets 429 `'Too many sign-in attempts'` with `retryAfterSeconds` between 1 and 60. The same right password from `.32` → 200.
-  - **Way 1:** 3 wrong on the owner's email from `.33` → the 4th, right password, gets 429. The right password from `.34` → 200.
+  - **Way 2:** 4 wrong passwords on 4 different emails from `.31` → the 5th, with a **right** password for a real account, gets 429 `'Too many sign-in attempts'` with `retryAfterSeconds` between 1 and 60. The same right password from `.32` → 201.
+  - **Way 1:** 3 wrong on the owner's email from `.33` → the 4th, right password, gets 429. The right password from `.34` → 201.
   - **Email counter:** 3 wrong from `.35` and 3 wrong from `.36` → the right password from `.37` gets 429.
-  - **Reset** (the email-counter case's account, whose email counter is still full): a password reset (email code helper, purpose `RESET_PASSWORD`) from `.38` → the new password from `.38` → 200. Without the clear, this would be 429.
+  - **Reset** (the email-counter case's account, whose email counter is still full): a password reset (email code helper, purpose `RESET_PASSWORD`) from `.38` → the new password from `.38` → 201. Without the clear, this would be 429.
   - **Unknown email:** wrong passwords on an email with no account give the same 401 body three times, then the same 429 body as a real email.
   - **Case:** `Owner@…` and `owner@…` fill one counter.
   - **The proof:** 2 wrong passwords on a route that asks for the proof (the builder picks the one needing the least setup) → the 3rd gets 429 `'Too many password attempts'`.

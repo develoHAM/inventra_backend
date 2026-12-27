@@ -1,4 +1,7 @@
-import { InvalidInputError } from '../common/errors/domain-errors';
+import {
+  InvalidInputError,
+  RateLimitedError,
+} from '../common/errors/domain-errors';
 import type { AuthProfile } from './types/auth-profile';
 import { AuthService } from './auth.service';
 import type { EmailVerificationService } from '../email-verification/email-verification.service';
@@ -11,6 +14,7 @@ import {
 } from '../generated/prisma/enums';
 import { NotificationEvent } from '../notifications/notification-events';
 import type { EventEmitter2 } from '@nestjs/event-emitter';
+import type { PasswordAttemptsService } from '../rate-limit/password-attempts.service';
 
 /** "Some Date": the moment a row was stamped isn't what these tests check. */
 const ANY_DATE: unknown = expect.any(Date);
@@ -35,6 +39,7 @@ describe('AuthService', () => {
   let devices: { unregister: jest.Mock };
   let signupTickets: { consume: jest.Mock };
   let eventEmitter: { emit: jest.Mock };
+  let passwordAttempts: { reserveSignIn: jest.Mock; giveBackSignIn: jest.Mock };
   let accounts: {
     createAccount: jest.Mock;
     claimPhone: jest.Mock;
@@ -165,9 +170,13 @@ describe('AuthService', () => {
       listCompanies: jest.fn().mockResolvedValue(companies),
     };
     eventEmitter = { emit: jest.fn().mockReturnValue(true) };
+    passwordAttempts = {
+      reserveSignIn: jest.fn().mockResolvedValue(undefined),
+      giveBackSignIn: jest.fn().mockResolvedValue(undefined),
+    };
     // constructor order: (prisma, passwordService, tokenService,
     // phoneVerification, devices, signupTickets, accounts, emailVerification,
-    // eventEmitter)
+    // eventEmitter, passwordAttempts)
     service = new AuthService(
       prisma,
       passwordService,
@@ -178,6 +187,7 @@ describe('AuthService', () => {
       accounts as any,
       emailVerification as unknown as EmailVerificationService,
       eventEmitter as unknown as EventEmitter2,
+      passwordAttempts as unknown as PasswordAttemptsService,
     );
   });
 
@@ -449,6 +459,7 @@ describe('AuthService', () => {
 
   describe('login', () => {
     const loginDto = { email: 'jane@acme.com', password: 'password123' };
+    const ip = '203.0.113.9';
 
     beforeEach(() => {
       runSessionTransactionsOnPrisma();
@@ -469,7 +480,7 @@ describe('AuthService', () => {
     it('finds the password login by email, with its account', async () => {
       prisma.accountLoginMethod.findFirst.mockResolvedValue(passwordLogin());
 
-      await service.login(loginDto);
+      await service.login(loginDto, ip);
 
       expect(prisma.accountLoginMethod.findFirst).toHaveBeenCalledWith({
         where: { email: 'jane@acme.com', method: 'local' },
@@ -484,7 +495,7 @@ describe('AuthService', () => {
     it("opens the profile AccountsService picks (the account's last-used one) and returns a SessionResponse", async () => {
       prisma.accountLoginMethod.findFirst.mockResolvedValue(passwordLogin());
 
-      const result = await service.login(loginDto);
+      const result = await service.login(loginDto, ip);
 
       // verify(storedHash, candidate) — argument order matters
       expect(passwordService.verify).toHaveBeenCalledWith(
@@ -527,7 +538,7 @@ describe('AuthService', () => {
         openProfile({ status: ProfileStatus.PENDING_APPROVAL }),
       );
 
-      const result = await service.login(loginDto);
+      const result = await service.login(loginDto, ip);
 
       expect(result.profile?.status).toBe(ProfileStatus.PENDING_APPROVAL);
     });
@@ -535,7 +546,7 @@ describe('AuthService', () => {
     it('rejects an unknown email with a generic 401 (no enumeration)', async () => {
       prisma.accountLoginMethod.findFirst.mockResolvedValue(null);
 
-      await expect(service.login(loginDto as any)).rejects.toMatchObject({
+      await expect(service.login(loginDto, ip)).rejects.toMatchObject({
         name: 'UnauthenticatedError',
         message: 'Invalid credentials',
       });
@@ -546,7 +557,7 @@ describe('AuthService', () => {
       prisma.accountLoginMethod.findFirst.mockResolvedValue(passwordLogin());
       passwordService.verify.mockResolvedValue(false);
 
-      await expect(service.login(loginDto as any)).rejects.toMatchObject({
+      await expect(service.login(loginDto, ip)).rejects.toMatchObject({
         name: 'UnauthenticatedError',
         message: 'Invalid credentials',
       });
@@ -558,7 +569,7 @@ describe('AuthService', () => {
       accounts.findProfileToOpen.mockResolvedValue(null);
       accounts.listCompanies.mockResolvedValue([]);
 
-      const result = await service.login(loginDto);
+      const result = await service.login(loginDto, ip);
 
       // a session of the account with nothing open: the app shows join-or-create
       expect(tokenService.signAccess).toHaveBeenCalledWith({
@@ -587,7 +598,7 @@ describe('AuthService', () => {
         return Promise.resolve({});
       });
 
-      await service.login(loginDto);
+      await service.login(loginDto, ip);
 
       expect(accountRows().updateMany).toHaveBeenCalledWith({
         where: { id: 'account-1', deletedAt: null },
@@ -608,7 +619,7 @@ describe('AuthService', () => {
       loginMethods().findFirst.mockResolvedValue(passwordLogin());
       loginMethods().count.mockResolvedValue(0);
 
-      await expect(service.login(loginDto)).rejects.toMatchObject({
+      await expect(service.login(loginDto, ip)).rejects.toMatchObject({
         name: 'UnauthenticatedError',
         message: 'Invalid credentials',
       });
@@ -619,7 +630,7 @@ describe('AuthService', () => {
       loginMethods().findFirst.mockResolvedValue(passwordLogin());
       accountRows().updateMany.mockResolvedValue({ count: 0 });
 
-      await expect(service.login(loginDto)).rejects.toMatchObject({
+      await expect(service.login(loginDto, ip)).rejects.toMatchObject({
         name: 'UnauthenticatedError',
         message: 'Account cannot sign in',
       });
@@ -632,12 +643,89 @@ describe('AuthService', () => {
         passwordLogin({ deletedAt: new Date('2026-12-01') }),
       );
 
-      await expect(service.login(loginDto as any)).rejects.toMatchObject({
+      await expect(service.login(loginDto, ip)).rejects.toMatchObject({
         name: 'UnauthenticatedError',
         message: 'Account cannot sign in',
       });
       expect(accounts.findProfileToOpen).not.toHaveBeenCalled();
       expect(prisma.refreshToken.create).not.toHaveBeenCalled();
+    });
+
+    describe('wrong passwords are counted', () => {
+      it('counts the attempt by email and address BEFORE the lookup', async () => {
+        loginMethods().findFirst.mockResolvedValue(passwordLogin());
+
+        await service.login(loginDto, ip);
+
+        expect(passwordAttempts.reserveSignIn).toHaveBeenCalledTimes(1);
+        expect(passwordAttempts.reserveSignIn).toHaveBeenCalledWith(
+          'jane@acme.com',
+          '203.0.113.9',
+        );
+        expect(
+          passwordAttempts.reserveSignIn.mock.invocationCallOrder[0],
+        ).toBeLessThan(loginMethods().findFirst.mock.invocationCallOrder[0]);
+      });
+
+      it('too many: its 429 passes through, and nothing is looked up or verified', async () => {
+        const refusal = new RateLimitedError('Too many sign-in attempts', 60);
+        passwordAttempts.reserveSignIn.mockRejectedValue(refusal);
+
+        await expect(service.login(loginDto, ip)).rejects.toBe(refusal);
+        expect(loginMethods().findFirst).not.toHaveBeenCalled();
+        expect(passwordService.verify).not.toHaveBeenCalled();
+      });
+
+      it('a right password gives its count back, before the profile is chosen', async () => {
+        loginMethods().findFirst.mockResolvedValue(passwordLogin());
+
+        await service.login(loginDto, ip);
+
+        expect(passwordAttempts.giveBackSignIn).toHaveBeenCalledTimes(1);
+        expect(passwordAttempts.giveBackSignIn).toHaveBeenCalledWith(
+          'jane@acme.com',
+          '203.0.113.9',
+        );
+        expect(
+          passwordAttempts.giveBackSignIn.mock.invocationCallOrder[0],
+        ).toBeLessThan(accounts.findProfileToOpen.mock.invocationCallOrder[0]);
+      });
+
+      it('a right password on a deleted account gives back too (it was no guess), and is still a 401', async () => {
+        loginMethods().findFirst.mockResolvedValue(
+          passwordLogin({ deletedAt: new Date('2026-12-01') }),
+        );
+
+        await expect(service.login(loginDto, ip)).rejects.toMatchObject({
+          name: 'UnauthenticatedError',
+          message: 'Account cannot sign in',
+        });
+        expect(passwordAttempts.giveBackSignIn).toHaveBeenCalledWith(
+          'jane@acme.com',
+          '203.0.113.9',
+        );
+      });
+
+      it('a wrong password stays counted', async () => {
+        loginMethods().findFirst.mockResolvedValue(passwordLogin());
+        passwordService.verify.mockResolvedValue(false);
+
+        await expect(service.login(loginDto, ip)).rejects.toMatchObject({
+          message: 'Invalid credentials',
+        });
+        expect(passwordAttempts.reserveSignIn).toHaveBeenCalledTimes(1);
+        expect(passwordAttempts.giveBackSignIn).not.toHaveBeenCalled();
+      });
+
+      it('an email with no account is counted the same way (a 429 tells nothing about it)', async () => {
+        loginMethods().findFirst.mockResolvedValue(null);
+
+        await expect(service.login(loginDto, ip)).rejects.toMatchObject({
+          message: 'Invalid credentials',
+        });
+        expect(passwordAttempts.reserveSignIn).toHaveBeenCalledTimes(1);
+        expect(passwordAttempts.giveBackSignIn).not.toHaveBeenCalled();
+      });
     });
   });
 

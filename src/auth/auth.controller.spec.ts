@@ -11,6 +11,7 @@ describe('AuthController', () => {
   let controller: AuthController;
   let authService: {
     signup: jest.Mock;
+    login: jest.Mock;
     me: jest.Mock;
     logout: jest.Mock;
     switchProfile: jest.Mock;
@@ -35,6 +36,7 @@ describe('AuthController', () => {
   beforeEach(() => {
     authService = {
       signup: jest.fn().mockResolvedValue({}),
+      login: jest.fn().mockResolvedValue({}),
       me: jest.fn().mockResolvedValue({}),
       logout: jest.fn().mockResolvedValue(undefined),
       switchProfile: jest.fn().mockResolvedValue({}),
@@ -79,6 +81,14 @@ describe('AuthController', () => {
     await controller.signup(dto);
 
     expect(authService.signup).toHaveBeenCalledWith(dto);
+  });
+
+  it("login passes the body and the caller's address (wrong passwords are counted by it)", async () => {
+    const dto = { email: 'sam@acme.com', password: 'password123' };
+
+    await controller.login(dto, '203.0.113.9');
+
+    expect(authService.login).toHaveBeenCalledWith(dto, '203.0.113.9');
   });
 
   it('switchProfile is POST /auth/switch', () => {

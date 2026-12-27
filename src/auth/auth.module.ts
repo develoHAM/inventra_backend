@@ -13,6 +13,7 @@ import { DevicesModule } from '../devices/devices.module';
 import { SignupTicketsModule } from '../social-auth/signup-tickets/signup-tickets.module';
 import { AccountsModule } from '../accounts/accounts.module';
 import { EmailVerificationModule } from '../email-verification/email-verification.module';
+import { RateLimitModule } from '../rate-limit/rate-limit.module';
 
 @Module({
   imports: [
@@ -22,6 +23,7 @@ import { EmailVerificationModule } from '../email-verification/email-verificatio
     SignupTicketsModule, // social signup spends the ticket
     AccountsModule, // the sign-in and which profile to open
     EmailVerificationModule, // a password signup spends its SIGNUP email proof
+    RateLimitModule, // login counts wrong passwords; a reset clears them
   ],
   controllers: [AuthController, AccountRecoveryController],
   providers: [

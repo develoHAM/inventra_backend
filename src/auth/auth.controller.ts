@@ -1,4 +1,4 @@
-import { Body, Controller, Get, Post } from '@nestjs/common';
+import { Body, Controller, Get, Ip, Post } from '@nestjs/common';
 import { Public } from './decorators/public.decorator';
 import { AuthService } from './auth.service';
 import { CurrentProfile } from './decorators/current-profile.decorator';
@@ -35,8 +35,8 @@ export class AuthController {
 
   @Public()
   @Post('login')
-  async login(@Body() dto: LoginDto) {
-    return await this.authService.login(dto);
+  async login(@Body() dto: LoginDto, @Ip() ip: string) {
+    return await this.authService.login(dto, ip);
   }
 
   @Public()

@@ -2,6 +2,7 @@ import { Injectable } from '@nestjs/common';
 import { InvalidInputError } from '../../common/errors/domain-errors';
 import { PrismaService } from '../../prisma/prisma.service';
 import { PasswordService } from '../../auth/password.service';
+import { PasswordAttemptsService } from '../../rate-limit/password-attempts.service';
 import { SocialAuthService } from '../social-auth.service';
 import type { OwnerProof } from './owner-proof.dto';
 
@@ -20,11 +21,13 @@ export class OwnerProofService {
     private readonly prisma: PrismaService,
     private readonly passwords: PasswordService,
     private readonly socialAuth: SocialAuthService,
+    private readonly passwordAttempts: PasswordAttemptsService,
   ) {}
 
   /**
    * Resolves when the proof holds; otherwise throws InvalidInputError (or the
-   * verifier's UnauthenticatedError / UnavailableError).
+   * verifier's UnauthenticatedError / UnavailableError). Wrong passwords are
+   * counted by account: too many → RateLimitedError.
    */
   async prove(accountId: string, proof: OwnerProof): Promise<void> {
     if (proof.type === 'password') {
@@ -37,6 +40,7 @@ export class OwnerProofService {
           'This account has no password; use one of its social logins',
         );
       }
+      await this.passwordAttempts.reserveProof(accountId);
       if (
         !(await this.passwords.verify(
           passwordLogin.passwordHash,
@@ -45,6 +49,7 @@ export class OwnerProofService {
       ) {
         throw new InvalidInputError('Password is incorrect');
       }
+      await this.passwordAttempts.giveBackProof(accountId);
       return;
     }
 

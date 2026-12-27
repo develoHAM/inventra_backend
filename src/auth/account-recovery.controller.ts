@@ -1,4 +1,11 @@
-import { Body, Controller, HttpCode, HttpStatus, Post } from '@nestjs/common';
+import {
+  Body,
+  Controller,
+  HttpCode,
+  HttpStatus,
+  Ip,
+  Post,
+} from '@nestjs/common';
 import { Public } from './decorators/public.decorator';
 import { AccountRecoveryService } from './account-recovery.service';
 import { FindEmailDto } from './dto/find-email.dto';
@@ -19,11 +26,15 @@ export class AccountRecoveryController {
   @Public()
   @Post('reset-password')
   @HttpCode(HttpStatus.NO_CONTENT)
-  resetPassword(@Body() dto: ResetPasswordDto): Promise<void> {
+  resetPassword(
+    @Body() dto: ResetPasswordDto,
+    @Ip() ip: string,
+  ): Promise<void> {
     return this.accountRecovery.resetPassword({
       email: dto.email,
       token: dto.emailVerificationToken,
       newPassword: dto.newPassword,
+      ip: ip,
     });
   }
 }

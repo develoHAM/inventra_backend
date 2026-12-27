@@ -10,6 +10,7 @@ import { SocialAuthService } from './social-auth.service';
 import { SocialNonceService } from './social-nonce.service';
 import { SignupTicketsModule } from './signup-tickets/signup-tickets.module';
 import { EmailVerificationModule } from '../email-verification/email-verification.module';
+import { RateLimitModule } from '../rate-limit/rate-limit.module';
 import { LoginMethodsController } from './login-methods/login-methods.controller';
 import { LoginMethodsService } from './login-methods/login-methods.service';
 import { ProviderDisconnectService } from './provider-disconnect.service';
@@ -76,6 +77,7 @@ export function buildSocialVerifiers(
     AccountsModule,
     SignupTicketsModule,
     EmailVerificationModule,
+    RateLimitModule, // "prove it's you" counts wrong passwords
   ],
   controllers: [SocialAuthController, LoginMethodsController],
   providers: [
