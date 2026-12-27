@@ -31,6 +31,7 @@ import { EmailVerificationModule } from './email-verification/email-verification
 import { SocialAuthModule } from './social-auth/social-auth.module';
 import { AccountDeletionModule } from './account-deletion/account-deletion.module';
 import { PhoneChangeModule } from './phone-change/phone-change.module';
+import { RateLimitModule } from './rate-limit/rate-limit.module';
 
 @Module({
   imports: [
@@ -58,6 +59,7 @@ import { PhoneChangeModule } from './phone-change/phone-change.module';
     AccountDeletionModule, // DELETE /me
     PhoneChangeModule, // PUT /me/phone
     PrismaModule,
+    RateLimitModule, // the rate-limit Redis and the wrong-password counters
     StorageModule,
     SpreadsheetModule,
     AuthModule,

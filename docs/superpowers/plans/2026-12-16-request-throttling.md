@@ -131,12 +131,12 @@
     - `PROOF_WINDOW_MS = 900_000`
     - `REDIS_COMMAND_TIMEOUT_MS = 300` and `REDIS_CONNECT_TIMEOUT_MS = 300`
     - `REDIS_POOL_SIZE = 10` and `REDIS_POOL_WAIT_MS = 1_000`
-    - `REDIS_TRANSACTION_MAX_TRIES = 20`
+    - `REDIS_TRANSACTION_MAX_TRIES = 20` and `REDIS_TRANSACTION_MAX_WAIT_MS = 200`
   - `rate-limit-settings.ts`:
     - `interface RateLimitSettings { keyPrefix: string; requestsPerMinute: number; sendsPerMinute: number; signInFailuresPerAddress: number; signInFailuresPerEmailAndAddress: number; signInFailuresPerEmail: number; proofFailuresPerAccount: number }`
     - `buildRateLimitSettings(config: ConfigService<Env, true>): RateLimitSettings`
   - `caller-address.ts`: `callerAddress(ip: string | undefined): string`
-  - `RedisTransactionService`, constructed with `(@Inject(RATE_LIMIT_REDIS_POOL) pool: Pool<Redis>)`:
+  - `RedisTransactionService`, constructed with `(@Inject(RATE_LIMIT_REDIS_POOL) pool: Pool<PooledConnection>)`, where `PooledConnection = { redis: Redis; failed: boolean }`:
     - `run<Result>(watchedKeys: string[], work: (redis: Redis, transaction: ChainableCommander) => Promise<Result>): Promise<Result>`
   - `PasswordAttemptsService`, constructed with `(transactions: RedisTransactionService, @Inject(RATE_LIMIT_REDIS) redis: Redis, @Inject(RATE_LIMIT_SETTINGS) settings: RateLimitSettings)`:
     - `reserveSignIn(email: string, ip: string): Promise<void>`
@@ -146,7 +146,7 @@
     - `clearAfterReset(email: string, ip: string): Promise<void>`
   - `rate-limit.module.ts`:
     - `buildRateLimitRedis(config: ConfigService<Env, true>): Redis`
-    - `buildRateLimitRedisPool(config: ConfigService<Env, true>): Pool<Redis>`
+    - `buildRateLimitRedisPool(config: ConfigService<Env, true>): Pool<PooledConnection>`
     - `RateLimitModule`, which provides all of the above, exports `RATE_LIMIT_REDIS`, `RATE_LIMIT_SETTINGS` and `PasswordAttemptsService`, and in `onApplicationShutdown` destroys the pool and disconnects the client (`disconnect`, not `quit`, which rejects while Redis is down)
 
 - [ ] **Step 0: Teach, then wait for "apply".** Cover:
@@ -174,7 +174,8 @@
     - `exec` always `null` → rejects after exactly 20 tries.
     - `work` queueing nothing → `exec` still runs.
     - `exec` answering `[[new Error('WRONGTYPE')]]` → rejects with that error.
-    - `watch`, `work` or `exec` rejecting → the connection is `disconnect`ed, then released, and the error comes through.
+    - `watch`, `work` or `exec` rejecting → the connection is marked `failed`, then released, and the error comes through. (Not `disconnect`: ioredis still says `ready` right after it, so the pool would lend the dying connection to the next sign-in. The pool refuses marked ones and closes them.)
+    - Between tries: a random wait of up to 2, 4, 8 … ms, 200 at most, after the connection went back.
     - Every borrowed connection is released exactly once, on every path.
   - **`password-attempts.service.spec.ts`:** a stub `run` that calls `work` with a fake `redis` (`get`, `pttl` from a table of counts) and a fake `transaction` that records its writes; limits 10 / 10 / 100 / 5, `keyPrefix: 'rl'`, `emailHash = sha256hex('jane@acme.com')`.
     - `reserveSignIn('jane@acme.com', '203.0.113.9')` watches `rl:pw:address:203.0.113.9`, `rl:pw:pair:${emailHash}:203.0.113.9` and `rl:pw:email:${emailHash}`.
@@ -201,11 +202,12 @@ Expected: FAIL, because `Cannot find module './caller-address'` and the others d
 
 ```ts
 for (let tries = 1; tries <= REDIS_TRANSACTION_MAX_TRIES; tries++) {
-  const redis = await this.pool.acquire().promise;
+  // after a lost try: a random wait, longer each time
+  const connection = await this.pool.acquire().promise;
   try {
-    await redis.watch(...watchedKeys);
-    const transaction = redis.multi();
-    const result = await work(redis, transaction); // reads now, queues writes
+    await connection.redis.watch(...watchedKeys);
+    const transaction = connection.redis.multi();
+    const result = await work(connection.redis, transaction); // reads now, queues writes
     const replies = await transaction.exec();
     if (replies !== null) {
       // throw the first command error, if any
@@ -213,10 +215,10 @@ for (let tries = 1; tries <= REDIS_TRANSACTION_MAX_TRIES; tries++) {
     }
     // null: a watched key changed. Nothing was written; read again.
   } catch (error) {
-    redis.disconnect(); // unknown state: never lend it again
+    connection.failed = true; // unknown state: never lend it again
     throw error;
   } finally {
-    this.pool.release(redis);
+    this.pool.release(connection);
   }
 }
 throw new Error(…);
@@ -224,7 +226,7 @@ throw new Error(…);
 
   - The class comment says `work` can run several times, so it only reads, queues and returns; the caller throws after `run` returns.
   - **`PasswordAttemptsService`:** the rules in TypeScript, as in the tests. Only a failure of `run` becomes the `UnavailableError`; our own `RateLimitedError` is thrown after it.
-  - **`buildRateLimitRedisPool`:** `new Pool<Redis>({ create, validate, destroy, min: 0, max: REDIS_POOL_SIZE, propagateCreateError: true, acquireTimeoutMillis: REDIS_POOL_WAIT_MS, … })`. `create` opens a client with `lazyConnect: true` and awaits `connect()`.
+  - **`buildRateLimitRedisPool`:** `new Pool<PooledConnection>({ create, validate, destroy, min: 0, max: REDIS_POOL_SIZE, propagateCreateError: true, acquireTimeoutMillis: REDIS_POOL_WAIT_MS, … })`. `create` opens a client with `lazyConnect: true` and awaits `connect()`.
   - **`buildRateLimitRedis`:** `new Redis({ host, port, password, enableOfflineQueue: false, commandTimeout: REDIS_COMMAND_TIMEOUT_MS, connectTimeout: REDIS_CONNECT_TIMEOUT_MS })`, with an `'error'` listener that logs through a Nest `Logger` (so ioredis never prints "Unhandled error event").
   - **`AppModule`** imports `RateLimitModule`.
   - **`docker-compose.yml`** gets a new `redis-rate-limit` service:
