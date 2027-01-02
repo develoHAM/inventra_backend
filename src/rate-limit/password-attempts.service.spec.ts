@@ -227,6 +227,55 @@ describe('PasswordAttemptsService (wrong-password counters)', () => {
     });
   });
 
+  describe('cancelSignIn / cancelProof (the password was never judged)', () => {
+    it('a sign-in takes one off all three counters: earlier wrong guesses stay, also on email + address', async () => {
+      stored = {
+        [addressKey]: { count: 4, remainingMs: 40_000 },
+        [pairKey]: { count: 2, remainingMs: 5_000_000 },
+        [emailKey]: { count: 38, remainingMs: 5_000_000 },
+      };
+
+      await expect(
+        service.cancelSignIn('jane@acme.com', '203.0.113.9'),
+      ).resolves.toBeUndefined();
+
+      expect(writes).toEqual([
+        ['decr', addressKey],
+        ['decr', pairKey],
+        ['decr', emailKey],
+      ]);
+      expect(watchedKeys()).toEqual([addressKey, pairKey, emailKey]);
+    });
+
+    it('a proof takes one off the account', async () => {
+      stored = { [proofKey]: { count: 3, remainingMs: 120_000 } };
+
+      await expect(service.cancelProof('account-1')).resolves.toBeUndefined();
+
+      expect(writes).toEqual([['decr', proofKey]]);
+    });
+
+    it.each<[string, () => Promise<void>]>([
+      [
+        'cancelSignIn',
+        () => service.cancelSignIn('jane@acme.com', '203.0.113.9'),
+      ],
+      ['cancelProof', () => service.cancelProof('account-1')],
+    ])(
+      '%s with Redis down too → still resolves, so the first failure is the one reported; logs the cause, never who it was',
+      async (_name, call) => {
+        run.mockRejectedValue(new Error('Command timed out'));
+
+        await expect(call()).resolves.toBeUndefined();
+
+        expect(logError).toHaveBeenCalledTimes(1);
+        const line = String((logError.mock.calls as unknown[][])[0][0]);
+        expect(line).toContain('Command timed out');
+        expect(line).not.toMatch(/jane|203\.0\.113\.9|account-1/);
+      },
+    );
+  });
+
   describe('reserveProof / giveBackProof ("prove it\'s you")', () => {
     it('one counter per account: 5 wrong in 15 minutes', async () => {
       await expect(service.reserveProof('account-1')).resolves.toBeUndefined();

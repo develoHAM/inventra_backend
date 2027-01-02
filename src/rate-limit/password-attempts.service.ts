@@ -29,12 +29,14 @@ interface Counter {
  * Wrong passwords, counted in the rate-limit Redis: at sign-in by address,
  * email + address and email; at "prove it's you" by account. Reserve BEFORE
  * looking anything up (a blocked caller costs nothing, and an unknown email
- * counts like a known one); give back when the password was right.
+ * counts like a known one); then, unless the password was wrong, give back
+ * (it was right) or cancel (nobody could tell: the database or argon2 failed).
  *
  * Redis unreachable or slow: a reserve or a give-back refuses with
  * UnavailableError (letting everything through would give unlimited
- * guessing to anyone who can disrupt Redis); clearing after a reset only
- * logs (the reset is what matters, and the counters expire on their own).
+ * guessing to anyone who can disrupt Redis); a cancel and clearing after a
+ * reset only log (the first failure, or the reset, is what matters, and the
+ * counters expire on their own).
  */
 @Injectable()
 export class PasswordAttemptsService {
@@ -81,6 +83,15 @@ export class PasswordAttemptsService {
     );
   }
 
+  /**
+   * The password was never judged: one less on all three counters. Unlike a
+   * right password it proves nothing, so earlier wrong guesses stay.
+   */
+  async cancelSignIn(email: string, ip: string): Promise<void> {
+    const keys = this.signInKeys(email, ip);
+    await this.cancel([keys.address, keys.pair, keys.email]);
+  }
+
   async reserveProof(accountId: string): Promise<void> {
     await this.reserve(
       [
@@ -101,6 +112,10 @@ export class PasswordAttemptsService {
       [],
       'Password check is temporarily unavailable',
     );
+  }
+
+  async cancelProof(accountId: string): Promise<void> {
+    await this.cancel([this.proofKey(accountId)]);
   }
 
   /**
@@ -208,35 +223,51 @@ export class PasswordAttemptsService {
     return 0;
   }
 
-  /** One less on each of `subtractKeys`; `deleteKeys` go entirely. */
   private async giveBack(
     subtractKeys: string[],
     deleteKeys: string[],
     unavailableMessage: string,
   ): Promise<void> {
     try {
-      await this.transactions.run(subtractKeys, async (redis, transaction) => {
-        const counts = await Promise.all(
-          subtractKeys.map((key) => redis.get(key)),
-        );
-        subtractKeys.forEach((key, index) => {
-          const count = Number(counts[index] ?? 0);
-          if (count > 1) {
-            transaction.decr(key); // keeps the expiry
-          } else if (count === 1) {
-            transaction.del(key);
-          }
-          // 0: it expired meanwhile. DECR would create it at -1, without an
-          // expiry: a free guess, for good.
-        });
-        for (const key of deleteKeys) {
-          transaction.del(key);
-        }
-      });
+      await this.subtractOne(subtractKeys, deleteKeys);
     } catch (error) {
       this.logRedisFailure('giving a password attempt back', error);
       throw new UnavailableError(unavailableMessage);
     }
+  }
+
+  /** Never throws: the caller is about to report the failure that came first. */
+  private async cancel(keys: string[]): Promise<void> {
+    try {
+      await this.subtractOne(keys, []);
+    } catch (error) {
+      this.logRedisFailure('cancelling a password attempt', error);
+    }
+  }
+
+  /** One less on each of `subtractKeys`; `deleteKeys` go entirely. */
+  private async subtractOne(
+    subtractKeys: string[],
+    deleteKeys: string[],
+  ): Promise<void> {
+    await this.transactions.run(subtractKeys, async (redis, transaction) => {
+      const counts = await Promise.all(
+        subtractKeys.map((key) => redis.get(key)),
+      );
+      subtractKeys.forEach((key, index) => {
+        const count = Number(counts[index] ?? 0);
+        if (count > 1) {
+          transaction.decr(key); // keeps the expiry
+        } else if (count === 1) {
+          transaction.del(key);
+        }
+        // 0: it expired meanwhile. DECR would create it at -1, without an
+        // expiry: a free guess, for good.
+      });
+      for (const key of deleteKeys) {
+        transaction.del(key);
+      }
+    });
   }
 
   /** Only what failed and why: never the email, the address or the account. */

@@ -16,7 +16,11 @@ describe('OwnerProofService', () => {
   };
   let passwords: { verify: jest.Mock };
   let socialAuth: { identify: jest.Mock };
-  let passwordAttempts: { reserveProof: jest.Mock; giveBackProof: jest.Mock };
+  let passwordAttempts: {
+    reserveProof: jest.Mock;
+    giveBackProof: jest.Mock;
+    cancelProof: jest.Mock;
+  };
 
   const kakaoIdentity: SocialIdentity = {
     provider: 'kakao',
@@ -51,6 +55,7 @@ describe('OwnerProofService', () => {
     passwordAttempts = {
       reserveProof: jest.fn().mockResolvedValue(undefined),
       giveBackProof: jest.fn().mockResolvedValue(undefined),
+      cancelProof: jest.fn().mockResolvedValue(undefined),
     };
     service = new OwnerProofService(
       prisma as never,
@@ -89,6 +94,19 @@ describe('OwnerProofService', () => {
       });
       // it stays counted
       expect(passwordAttempts.reserveProof).toHaveBeenCalledTimes(1);
+      expect(passwordAttempts.giveBackProof).not.toHaveBeenCalled();
+      expect(passwordAttempts.cancelProof).not.toHaveBeenCalled();
+    });
+
+    it('argon2 fails → not a wrong guess: cancelled, and the failure passes through', async () => {
+      const failure = new Error('Memory allocation error');
+      passwords.verify.mockRejectedValue(failure);
+
+      await expect(service.prove('account-1', passwordProof)).rejects.toBe(
+        failure,
+      );
+      expect(passwordAttempts.cancelProof).toHaveBeenCalledTimes(1);
+      expect(passwordAttempts.cancelProof).toHaveBeenCalledWith('account-1');
       expect(passwordAttempts.giveBackProof).not.toHaveBeenCalled();
     });
 

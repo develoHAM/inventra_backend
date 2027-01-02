@@ -41,13 +41,19 @@ export class OwnerProofService {
         );
       }
       await this.passwordAttempts.reserveProof(accountId);
-      if (
-        !(await this.passwords.verify(
+      let valid: boolean;
+      try {
+        valid = await this.passwords.verify(
           passwordLogin.passwordHash,
           proof.password,
-        ))
-      ) {
-        throw new InvalidInputError('Password is incorrect');
+        );
+      } catch (error) {
+        // argon2 failed: nobody judged the password, so it was no guess
+        await this.passwordAttempts.cancelProof(accountId);
+        throw error;
+      }
+      if (!valid) {
+        throw new InvalidInputError('Password is incorrect'); // stays counted
       }
       await this.passwordAttempts.giveBackProof(accountId);
       return;

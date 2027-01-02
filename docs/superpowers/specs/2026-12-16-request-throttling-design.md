@@ -12,7 +12,7 @@ The user named two threats:
 1. **Password guessing** at `POST /auth/login`. Today nothing limits it: anyone can try passwords on one email forever, and every try costs the server an argon2 hash (slow on purpose). The "prove it's you" password (`OwnerProofService.prove`, used by `PUT /me/phone`, linking a provider, adding a password, unlinking) has no limit either.
 2. **Flooding**: sending requests to an endpoint over and over to use up the server's CPU, database and outgoing mail.
 
-The existing limits all count **per target** in Postgres (10 phone verifications per number a day, 5 tries per email code, 10 email lookups per number a day, 5 join attempts per account an hour). None counts **per caller**. They stay as they are.
+The existing limits all count **per target** in Postgres (10 phone verifications per number a day, 5 tries per email code, 5 email lookups per number a day, 5 join attempts per account an hour). None counts **per caller**. They stay as they are.
 
 ## Goals
 
@@ -24,7 +24,7 @@ The existing limits all count **per target** in Postgres (10 phone verifications
 | email + address | 10 wrong in 24 hours | one machine guessing one account ("Way 1") | that email from that address only |
 | email | 100 wrong in 24 hours | many machines guessing one account | that email from everywhere (it takes at least 10 addresses) |
 
-- Only **wrong** passwords count. A right password gives its count back and resets the email + address counter.
+- Only **wrong** passwords count. A right password gives its count back and resets the email + address counter. An attempt nobody judged (the database or argon2 failed) is uncounted on all three, and resets nothing.
 - One address can never fill the email counter on its own: it gets at most 10 wrong a day at any one email.
 - **A completed password reset** (`POST /auth/reset-password`) clears that email's counter and the email + address counter of the address the reset came from: the owner's way back in after an attack.
 - An email with no password login (unknown, or social-only) counts exactly like a wrong password, so the limit never tells whether an email exists.
@@ -55,7 +55,7 @@ Refused: **429** `{ statusCode: 429, message: 'Too many requests', retryAfterSec
 
 ## Anti-goals
 
-- **One device blocking another for more than a minute** through the address: every limit counted by address alone has a window of 1 minute.
+- **One device blocking another for long** through the address: every limit counted by address alone has a window of 1 minute. After the wrong guesses stop, neighbours wait at most 1 minute; after a flood stops, just under 2 (the library also counts the requests it refuses, so the next window can already be full).
 - **The limit revealing whether an email exists**: same counting, same 429, same 401 for an unknown email as for a known one.
 - **A refused request costing a database query or an argon2 hash**: the request limit runs before `JwtAuthGuard` (which reads the database on every request) and the password counters run before the login lookup.
 - **Counting by something the caller can make up**: a device ID, an app ID, an `X-Forwarded-For` header the server didn't get from its own proxy.
@@ -95,6 +95,8 @@ Refused: **429** `{ statusCode: 429, message: 'Too many requests', retryAfterSec
 | 2 | keep 15 minutes; email limit 1,000 a day | one machine: 960 guesses a day at an account; two machines fill the email counter in about 12 hours |
 
 Addresses can be cheap (a rented IPv6 block looks like thousands of machines), which is why the reset way out matters.
+
+**Known gap** (found by the final review; the user, 2027-01-02: record it, fix it as the next piece): the reset is not a guaranteed way out. It needs an emailed code, and an email gets 10 codes a day for all purposes together, **whoever asks**, on a public route. So one address can use them up, and the owner can't get a reset code until the next day. Nobody gets in this way; sessions already open and social logins keep working. The fix: count codes like sign-ins, a small cap per email + address and a larger one per email.
 
 **When Redis can't be reached** (the user picked the split):
 

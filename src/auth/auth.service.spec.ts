@@ -39,7 +39,11 @@ describe('AuthService', () => {
   let devices: { unregister: jest.Mock };
   let signupTickets: { consume: jest.Mock };
   let eventEmitter: { emit: jest.Mock };
-  let passwordAttempts: { reserveSignIn: jest.Mock; giveBackSignIn: jest.Mock };
+  let passwordAttempts: {
+    reserveSignIn: jest.Mock;
+    giveBackSignIn: jest.Mock;
+    cancelSignIn: jest.Mock;
+  };
   let accounts: {
     createAccount: jest.Mock;
     claimPhone: jest.Mock;
@@ -173,6 +177,7 @@ describe('AuthService', () => {
     passwordAttempts = {
       reserveSignIn: jest.fn().mockResolvedValue(undefined),
       giveBackSignIn: jest.fn().mockResolvedValue(undefined),
+      cancelSignIn: jest.fn().mockResolvedValue(undefined),
     };
     // constructor order: (prisma, passwordService, tokenService,
     // phoneVerification, devices, signupTickets, accounts, emailVerification,
@@ -674,6 +679,31 @@ describe('AuthService', () => {
         await expect(service.login(loginDto, ip)).rejects.toBe(refusal);
         expect(loginMethods().findFirst).not.toHaveBeenCalled();
         expect(passwordService.verify).not.toHaveBeenCalled();
+        // a refused attempt was never counted, so there is nothing to cancel
+        expect(passwordAttempts.cancelSignIn).not.toHaveBeenCalled();
+      });
+
+      it('the database fails during the lookup → not a wrong guess: cancelled, and the failure passes through', async () => {
+        const failure = new Error("Can't reach database server");
+        loginMethods().findFirst.mockRejectedValue(failure);
+
+        await expect(service.login(loginDto, ip)).rejects.toBe(failure);
+        expect(passwordAttempts.cancelSignIn).toHaveBeenCalledTimes(1);
+        expect(passwordAttempts.cancelSignIn).toHaveBeenCalledWith(
+          'jane@acme.com',
+          '203.0.113.9',
+        );
+        expect(passwordAttempts.giveBackSignIn).not.toHaveBeenCalled();
+      });
+
+      it('argon2 fails → not a wrong guess: cancelled, and the failure passes through', async () => {
+        const failure = new Error('Memory allocation error');
+        loginMethods().findFirst.mockResolvedValue(passwordLogin());
+        passwordService.verify.mockRejectedValue(failure);
+
+        await expect(service.login(loginDto, ip)).rejects.toBe(failure);
+        expect(passwordAttempts.cancelSignIn).toHaveBeenCalledTimes(1);
+        expect(passwordAttempts.giveBackSignIn).not.toHaveBeenCalled();
       });
 
       it('a right password gives its count back, before the profile is chosen', async () => {
@@ -715,6 +745,7 @@ describe('AuthService', () => {
         });
         expect(passwordAttempts.reserveSignIn).toHaveBeenCalledTimes(1);
         expect(passwordAttempts.giveBackSignIn).not.toHaveBeenCalled();
+        expect(passwordAttempts.cancelSignIn).not.toHaveBeenCalled();
       });
 
       it('an email with no account is counted the same way (a 429 tells nothing about it)', async () => {
@@ -725,6 +756,7 @@ describe('AuthService', () => {
         });
         expect(passwordAttempts.reserveSignIn).toHaveBeenCalledTimes(1);
         expect(passwordAttempts.giveBackSignIn).not.toHaveBeenCalled();
+        expect(passwordAttempts.cancelSignIn).not.toHaveBeenCalled();
       });
     });
   });

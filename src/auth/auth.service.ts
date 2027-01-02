@@ -312,23 +312,9 @@ export class AuthService {
     // and no argon2, and an unknown email counts like a known one.
     await this.passwordAttempts.reserveSignIn(email, ip);
 
-    const loginMethod = await this.prisma.accountLoginMethod.findFirst({
-      where: { email: email, method: 'local' },
-      include: {
-        account: { select: { id: true, deletedAt: true, lastProfileId: true } },
-      },
-    });
-
-    if (!loginMethod?.passwordHash) {
-      throw new UnauthenticatedError('Invalid credentials');
-    }
-
-    const valid = await this.passwordService.verify(
-      loginMethod.passwordHash,
-      password,
-    );
-    if (!valid) {
-      throw new UnauthenticatedError('Invalid credentials');
+    const loginMethod = await this.findByPassword(email, password, ip);
+    if (!loginMethod) {
+      throw new UnauthenticatedError('Invalid credentials'); // stays counted
     }
 
     // Right password, so not a guess, whatever is decided below.
@@ -362,6 +348,36 @@ export class AuthService {
         }
       },
     );
+  }
+
+  /**
+   * The password login this email and password open, or null when they don't
+   * match. If the database or argon2 fails, nobody judged the password: the
+   * attempt is uncounted (an outage must not lock out people who typed the
+   * right one), and the failure passes through.
+   */
+  private async findByPassword(email: string, password: string, ip: string) {
+    try {
+      const loginMethod = await this.prisma.accountLoginMethod.findFirst({
+        where: { email: email, method: 'local' },
+        include: {
+          account: {
+            select: { id: true, deletedAt: true, lastProfileId: true },
+          },
+        },
+      });
+      if (!loginMethod?.passwordHash) {
+        return null;
+      }
+      const valid = await this.passwordService.verify(
+        loginMethod.passwordHash,
+        password,
+      );
+      return valid ? loginMethod : null;
+    } catch (error) {
+      await this.passwordAttempts.cancelSignIn(email, ip);
+      throw error;
+    }
   }
 
   /**
