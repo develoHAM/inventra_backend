@@ -37,8 +37,10 @@ describe('Rate limits (e2e)', () => {
 
   const TEST_SETTINGS: RateLimitSettings = {
     keyPrefix: `inventra-test-rl-${randomUUID()}`,
-    requestsPerMinute: 50,
-    sendsPerMinute: 3,
+    // above what the helpers send in a minute from 127.0.0.1 (a sign-up is 5
+    // requests, one of them an email)
+    requestsPerMinute: 70,
+    sendsPerMinute: 15,
     signInFailuresPerAddress: 4,
     signInFailuresPerEmailAndAddress: 3,
     signInFailuresPerEmail: 6,
@@ -403,6 +405,116 @@ describe('Rate limits (e2e)', () => {
       expect(body.message).toBe('Too many password attempts');
       expect(body.retryAfterSeconds).toBeGreaterThanOrEqual(1);
       expect(body.retryAfterSeconds).toBeLessThanOrEqual(900);
+    });
+  });
+
+  describe('how many requests a minute (limits: 70 per caller, 15 sends per address)', () => {
+    type ErrorBody = {
+      statusCode: number;
+      message: string;
+      retryAfterSeconds: number;
+    };
+
+    const get = (path: string, address: string, accessToken?: string) => {
+      const call = request(http).get(path).set('X-Forwarded-For', address);
+      return accessToken === undefined
+        ? call
+        : call.set('Authorization', `Bearer ${accessToken}`);
+    };
+
+    /** Use up the caller's 70, each answered with `status`. */
+    const useUp = async (
+      status: number,
+      path: string,
+      address: string,
+      accessToken?: string,
+    ) => {
+      for (let sent = 0; sent < TEST_SETTINGS.requestsPerMinute; sent++) {
+        const response = await get(path, address, accessToken);
+        expect(response.status).toBe(status);
+      }
+    };
+
+    const expectTooMany = (response: {
+      status: number;
+      body: unknown;
+      headers: Record<string, string>;
+    }) => {
+      expect(response.status).toBe(429);
+      const body = response.body as ErrorBody;
+      expect(body).toStrictEqual({
+        statusCode: 429,
+        message: 'Too many requests',
+        retryAfterSeconds: body.retryAfterSeconds,
+      });
+      expect(body.retryAfterSeconds).toBeGreaterThanOrEqual(1);
+      expect(body.retryAfterSeconds).toBeLessThanOrEqual(60);
+      expect(response.headers['retry-after']).toBe(
+        String(body.retryAfterSeconds),
+      );
+    };
+
+    const signUpAs = (name: string) =>
+      signUp(app, nextPhone, {
+        email: `${name}@rl.test`,
+        password: 'password123',
+      });
+
+    it('the 71st request from one address → 429, on any route; another address is unaffected', async () => {
+      await useUp(200, '/', '203.0.113.51');
+
+      expectTooMany(await get('/', '203.0.113.51'));
+      expectTooMany(await get('/auth/me', '203.0.113.51'));
+      await get('/', '203.0.113.52').expect(200);
+    });
+
+    it('two signed-in people on one Wi-Fi each get their own 70', async () => {
+      const first = await signUpAs('wifi-first');
+      const second = await signUpAs('wifi-second');
+
+      await useUp(200, '/auth/me', '203.0.113.53', first.accessToken);
+      await useUp(200, '/auth/me', '203.0.113.53', second.accessToken);
+
+      // …and a new address gives an account no fresh count
+      expectTooMany(await get('/auth/me', '203.0.113.57', first.accessToken));
+    });
+
+    it('sending: the two routes share 15 per address, then both answer 429', async () => {
+      const findEmail = (address: string) =>
+        request(http)
+          .post('/auth/find-email')
+          .set('X-Forwarded-For', address)
+          .send({ phone: nextPhone() }); // nobody's number: 404, still counted
+      const startEmail = (address: string, email: string) =>
+        request(http)
+          .post('/auth/email/start')
+          .set('X-Forwarded-For', address)
+          .send({ email: email, purpose: 'SIGNUP' });
+      for (let sent = 0; sent < TEST_SETTINGS.sendsPerMinute - 1; sent++) {
+        await findEmail('203.0.113.54').expect(404);
+      }
+      await startEmail('203.0.113.54', 'send-1@rl.test').expect(200);
+
+      expectTooMany(await startEmail('203.0.113.54', 'send-2@rl.test'));
+      expectTooMany(await findEmail('203.0.113.54'));
+      // only sending is used up: other routes still answer
+      await get('/', '203.0.113.54').expect(200);
+      await startEmail('203.0.113.55', 'send-3@rl.test').expect(200);
+    });
+
+    it('comes before the sign-in check: made-up tokens get 401s, then a 429', async () => {
+      await useUp(401, '/auth/me', '203.0.113.56', 'not-a-token');
+
+      expectTooMany(await get('/auth/me', '203.0.113.56', 'not-a-token'));
+    });
+
+    it('comes before the company and permission checks: 403s, then a 429', async () => {
+      const noCompany = await signUpAs('no-company');
+      await useUp(403, '/products', '203.0.113.58', noCompany.accessToken);
+
+      expectTooMany(
+        await get('/products', '203.0.113.58', noCompany.accessToken),
+      );
     });
   });
 });

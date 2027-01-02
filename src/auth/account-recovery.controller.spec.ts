@@ -6,6 +6,7 @@ import {
 } from '@nestjs/common/constants';
 import { AccountRecoveryController } from './account-recovery.controller';
 import { IS_PUBLIC_KEY } from './decorators/public.decorator';
+import { SENDS_MESSAGES_KEY } from '../rate-limit/sends-messages.decorator';
 
 describe('AccountRecoveryController', () => {
   let controller: AccountRecoveryController;
@@ -30,6 +31,10 @@ describe('AccountRecoveryController', () => {
       expect(metadata(PATH_METADATA, 'findEmail')).toBe('find-email');
       expect(metadata(IS_PUBLIC_KEY, 'findEmail')).toBe(true);
       expect(metadata(HTTP_CODE_METADATA, 'findEmail')).toBe(HttpStatus.OK);
+    });
+
+    it('alerts the owner by email, so it is under the stricter sending limit', () => {
+      expect(metadata(SENDS_MESSAGES_KEY, 'findEmail')).toBe(true);
     });
 
     it('passes the number to the service', async () => {

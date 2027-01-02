@@ -25,6 +25,15 @@ export const envSchema = z
       .enum(['development', 'test', 'production'])
       .default('development'),
     PORT: z.coerce.number().int().positive().default(3000),
+    // Which proxies in front of the server are ours, for Express's `trust
+    // proxy`: how many (a number), or their addresses (comma-separated).
+    // Decides whose address a request counts against. Unset: none.
+    TRUST_PROXY: z
+      .string()
+      .trim()
+      .min(1)
+      .transform((value) => (/^\d+$/.test(value) ? Number(value) : value))
+      .optional(),
     // -- Redis --
     REDIS_HOST: z.string().default('localhost'),
     REDIS_PASSWORD: z.string().min(1),
@@ -129,6 +138,15 @@ export const envSchema = z
   })
   // Rules that involve more than one field run after every field passed its own check.
   .superRefine((env, context) => {
+    // Forgotten behind a load balancer, everyone would share one address
+    // (and its limits), so production has to say.
+    if (env.NODE_ENV === 'production' && env.TRUST_PROXY === undefined) {
+      context.addIssue({
+        code: 'custom',
+        path: ['TRUST_PROXY'],
+        message: 'required in production',
+      });
+    }
     if (env.PHONE_VERIFIER === 'octomo' && !env.OCTOMO_API_KEY) {
       context.addIssue({
         code: 'custom',

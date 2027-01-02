@@ -1,5 +1,6 @@
 import { Module } from '@nestjs/common';
-import { APP_FILTER } from '@nestjs/core';
+import { APP_FILTER, APP_GUARD, Reflector } from '@nestjs/core';
+import { ThrottlerModule } from '@nestjs/throttler';
 import { AppController } from './app.controller';
 import { AppService } from './app.service';
 import { ConfigModule, ConfigService } from '@nestjs/config';
@@ -7,7 +8,9 @@ import { Env, validateEnv } from './config/env.schema';
 import { DomainErrorFilter } from './common/errors/domain-error.filter';
 import { PrismaModule } from './prisma/prisma.module';
 import { AuthModule } from './auth/auth.module';
+import { JwtAuthGuard } from './auth/guards/jwt-auth.guard';
 import { AuthorizationModule } from './authorization/authorization.module';
+import { PermissionsGuard } from './authorization/guards/permissions.guard';
 import { CompaniesModule } from './companies/companies.module';
 import { CategoriesModule } from './categories/categories.module';
 import { BrandsModule } from './brands/brands.module';
@@ -31,7 +34,13 @@ import { EmailVerificationModule } from './email-verification/email-verification
 import { SocialAuthModule } from './social-auth/social-auth.module';
 import { AccountDeletionModule } from './account-deletion/account-deletion.module';
 import { PhoneChangeModule } from './phone-change/phone-change.module';
-import { RateLimitModule } from './rate-limit/rate-limit.module';
+import { FailOpenThrottlerStorage } from './rate-limit/fail-open-throttler.storage';
+import { RATE_LIMIT_SETTINGS } from './rate-limit/rate-limit.constants';
+import { RateLimitGuard } from './rate-limit/rate-limit.guard';
+import {
+  buildThrottlerOptions,
+  RateLimitModule,
+} from './rate-limit/rate-limit.module';
 
 @Module({
   imports: [
@@ -60,6 +69,11 @@ import { RateLimitModule } from './rate-limit/rate-limit.module';
     PhoneChangeModule, // PUT /me/phone
     PrismaModule,
     RateLimitModule, // the rate-limit Redis and the wrong-password counters
+    ThrottlerModule.forRootAsync({
+      imports: [RateLimitModule],
+      inject: [RATE_LIMIT_SETTINGS, FailOpenThrottlerStorage, Reflector],
+      useFactory: buildThrottlerOptions,
+    }),
     StorageModule,
     SpreadsheetModule,
     AuthModule,
@@ -81,6 +95,10 @@ import { RateLimitModule } from './rate-limit/rate-limit.module';
   providers: [
     AppService,
     { provide: APP_FILTER, useClass: DomainErrorFilter }, // every route
+    // Every global guard is registered here, because they run in this order:
+    { provide: APP_GUARD, useClass: RateLimitGuard }, // first: a flood never reaches the database
+    { provide: APP_GUARD, useClass: JwtAuthGuard }, // who is it?
+    { provide: APP_GUARD, useClass: PermissionsGuard }, // may they? (needs who)
   ],
 })
 export class AppModule {}

@@ -4,6 +4,7 @@ import { plainToInstance } from 'class-transformer';
 import { validate } from 'class-validator';
 import { EmailVerificationController } from './email-verification.controller';
 import { IS_PUBLIC_KEY } from '../auth/decorators/public.decorator';
+import { SENDS_MESSAGES_KEY } from '../rate-limit/sends-messages.decorator';
 import { StartEmailVerificationDto } from './dto/start-email-verification.dto';
 import { ConfirmEmailVerificationDto } from './dto/confirm-email-verification.dto';
 import { normalizeEmail } from '../common/email';
@@ -35,6 +36,11 @@ describe('EmailVerificationController', () => {
       expect(metadata(HTTP_CODE_METADATA, method)).toBe(HttpStatus.OK);
     },
   );
+
+  it('start sends an email, so it is under the stricter sending limit; confirm is not', () => {
+    expect(metadata(SENDS_MESSAGES_KEY, 'start')).toBe(true);
+    expect(metadata(SENDS_MESSAGES_KEY, 'confirm')).toBeUndefined();
+  });
 
   it('passes the address, the purpose and the code through', async () => {
     await controller.start({

@@ -7,6 +7,7 @@ import {
   Post,
 } from '@nestjs/common';
 import { Public } from './decorators/public.decorator';
+import { SendsMessages } from '../rate-limit/sends-messages.decorator';
 import { AccountRecoveryService } from './account-recovery.service';
 import { FindEmailDto } from './dto/find-email.dto';
 import { ResetPasswordDto } from './dto/reset-password.dto';
@@ -17,6 +18,7 @@ export class AccountRecoveryController {
 
   // Public: someone recovering their account cannot log in.
   @Public()
+  @SendsMessages() // the owner's alert
   @Post('find-email')
   @HttpCode(HttpStatus.OK)
   findEmail(@Body() dto: FindEmailDto) {

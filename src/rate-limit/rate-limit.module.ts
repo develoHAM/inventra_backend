@@ -1,9 +1,19 @@
-import { Inject, Logger, Module, OnApplicationShutdown } from '@nestjs/common';
+import {
+  type ExecutionContext,
+  Inject,
+  Logger,
+  Module,
+  OnApplicationShutdown,
+} from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
+import type { Reflector } from '@nestjs/core';
+import type { ThrottlerModuleOptions } from '@nestjs/throttler';
 import Redis from 'ioredis';
 import type { RedisOptions } from 'ioredis';
 import { Pool } from 'tarn';
 import type { Env } from '../config/env.schema';
+import { callerAddress } from './caller-address';
+import { FailOpenThrottlerStorage } from './fail-open-throttler.storage';
 import { PasswordAttemptsService } from './password-attempts.service';
 import {
   RATE_LIMIT_REDIS,
@@ -13,12 +23,17 @@ import {
   REDIS_CONNECT_TIMEOUT_MS,
   REDIS_POOL_SIZE,
   REDIS_POOL_WAIT_MS,
+  REQUEST_WINDOW_MS,
 } from './rate-limit.constants';
-import { buildRateLimitSettings } from './rate-limit-settings';
+import {
+  buildRateLimitSettings,
+  type RateLimitSettings,
+} from './rate-limit-settings';
 import {
   type PooledConnection,
   RedisTransactionService,
 } from './redis-transaction.service';
+import { SENDS_MESSAGES_KEY } from './sends-messages.decorator';
 
 const connectionLogger = new Logger('RateLimitRedis');
 
@@ -90,6 +105,41 @@ export function buildRateLimitRedisPool(
   });
 }
 
+/**
+ * The two request limits, for ThrottlerModule in AppModule:
+ * - `default`: every request, by account or address (RateLimitGuard decides);
+ * - `sending`: the routes marked @SendsMessages(), a second and stricter
+ *   count, always by address: signing in must not give more emails to send.
+ */
+export function buildThrottlerOptions(
+  settings: RateLimitSettings,
+  storage: FailOpenThrottlerStorage,
+  reflector: Reflector,
+): ThrottlerModuleOptions {
+  return {
+    storage: storage,
+    throttlers: [
+      {
+        name: 'default',
+        ttl: REQUEST_WINDOW_MS,
+        limit: settings.requestsPerMinute,
+      },
+      {
+        name: 'sending',
+        ttl: REQUEST_WINDOW_MS,
+        limit: settings.sendsPerMinute,
+        skipIf: (context: ExecutionContext) =>
+          !reflector.getAllAndOverride<boolean | undefined>(
+            SENDS_MESSAGES_KEY,
+            [context.getHandler(), context.getClass()],
+          ),
+        getTracker: (request: { ip?: string }) =>
+          `address:${callerAddress(request.ip)}`,
+      },
+    ],
+  };
+}
+
 @Module({
   providers: [
     {
@@ -109,8 +159,13 @@ export function buildRateLimitRedisPool(
     },
     RedisTransactionService,
     PasswordAttemptsService,
+    FailOpenThrottlerStorage,
   ],
-  exports: [RATE_LIMIT_SETTINGS, RATE_LIMIT_REDIS, PasswordAttemptsService],
+  exports: [
+    RATE_LIMIT_SETTINGS,
+    PasswordAttemptsService,
+    FailOpenThrottlerStorage, // ThrottlerModule, in AppModule
+  ],
 })
 export class RateLimitModule implements OnApplicationShutdown {
   constructor(

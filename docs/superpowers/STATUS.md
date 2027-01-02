@@ -1,7 +1,7 @@
 # Inventra — Project Status & Handoff
 
 > Living status doc. Read this first when resuming (especially on a different machine).
-> Last updated: 2026-12-15.
+> Last updated: 2027-01-02.
 
 **Inventra** = multi-tenant inventory-management SaaS (Korean concession-store model — companies operate "corners" inside physical stores).
 **Stack:** NestJS 11 · Prisma 7 (driver adapters, client generated to `src/generated/prisma`) · PostgreSQL · Jest + supertest · npm.
@@ -32,8 +32,35 @@
 | Members | **Many branches & leaving** (membership piece 3 of 3: several branches per person, leaving, removal, company closure, account deletion) | ✅ complete (Tasks 1–5) |
 | Requests | **Requests & review** (declining a join request · the business registration certificate with the admin's review and refusal · changing your phone number) | ✅ complete (3 of 3) |
 | Errors | **No HTTP exceptions in services** (domain errors, one filter, a lint rule) | ✅ complete (Tasks 1–4) |
+| Limits | **Request throttling** (wrong-password counters, request limits, a Redis of their own, `TRUST_PROXY`) | ✅ complete (Tasks 1–3) |
 
-## Where we are right now — No HTTP exceptions in services: Tasks 1–4 complete (2026-12-15)
+## Where we are right now — Request throttling: Tasks 1–3 complete (2027-01-02)
+
+Spec `docs/superpowers/specs/2026-12-16-request-throttling-design.md`, plan `docs/superpowers/plans/2026-12-16-request-throttling.md` (3 tasks, native execution). Protects against password guessing and request floods. No migration.
+
+- **Task 1** (`643d656`), **a Redis of its own and the wrong-password counters:**
+  - `redis-rate-limit` (port 6380) is separate from BullMQ's, which must never drop a key; this one drops the counters closest to expiring when its memory is full.
+  - `PasswordAttemptsService` holds the rules in TypeScript. `RedisTransactionService` runs them with optimistic locking (`WATCH` → read → `MULTI`/`EXEC`, up to 20 tries with a random, growing wait), each on a connection borrowed from a `tarn` pool, because `WATCH` belongs to a connection. A first version in Lua was rolled back (`9e2cc93`), the user's decision of 2026-12-22.
+- **Task 2** (`6aa9bab`), **where they're used:**
+  - Login counts before anything is looked up: address 10 in 1 min, email + address 10 in 24 h, email 100 in 24 h. A right password gives its count back and deletes the email + address counter. Emails are hashed in the keys.
+  - A completed password reset clears the email's counter and that address's email + address counter.
+  - "Prove it's you" with a password: 5 wrong in 15 min per account.
+- **Task 3**, **request limits, `TRUST_PROXY`, the guard order:**
+  - `RateLimitGuard` (extends `@nestjs/throttler`'s `ThrottlerGuard`): 100 requests a minute on all routes together, per account with a valid access token, otherwise per address. `POST /auth/email/start` and `POST /auth/find-email` (`@SendsMessages()`) also share 3 a minute per address.
+  - The three global guards moved to `AppModule`, in running order: `RateLimitGuard` → `JwtAuthGuard` → `PermissionsGuard`. Before, the order depended on which module was imported first.
+  - `TRUST_PROXY` (Express's `trust proxy`) decides whose address `request.ip` is.
+- **When the rate-limit Redis is down:** the request limit lets requests through and logs; the password counters answer 503; clearing after a reset only logs.
+- **App contract:**
+  - Any route can answer **429** `{ statusCode, message, retryAfterSeconds }`: wait that long before trying again. The request limit also sends a `Retry-After` header.
+  - Password login and "prove it's you" with a password can answer **503** while that Redis is down. Social logins don't use the counters.
+- **Before deploying:**
+  - Start the `redis-rate-limit` container and set `RATE_LIMIT_REDIS_HOST`, `RATE_LIMIT_REDIS_PORT` and `RATE_LIMIT_REDIS_PASSWORD`. The limits have defaults (see `.env.example`).
+  - Set `TRUST_PROXY`; production won't start without it. It's the number of our own proxies in front of the app. Too low: everyone without a token shares one count. Too high: callers can invent an address per request.
+- **1824 unit tests green (115 suites) + 417 e2e green (20 suites)** — both **measured** 2027-01-02 (`Tests: 417 passed, 417 total`).
+
+**Next:** to be chosen. Candidates from the phone-change spec's "Built for later": identity verification (PASS/NICE/KCB), recycled numbers, the admin restoring an account by hand.
+
+## No HTTP exceptions in services: complete (2026-12-15)
 
 Spec `docs/superpowers/specs/2026-12-14-no-http-exceptions-in-services-design.md`, plan `docs/superpowers/plans/2026-12-14-no-http-exceptions-in-services.md` (4 tasks, native execution). The user's decision of 2026-12-08: services speak business, and only the edge speaks HTTP. No migration, no e2e edited, every response unchanged except the two 500s below.
 
@@ -44,8 +71,6 @@ Spec `docs/superpowers/specs/2026-12-14-no-http-exceptions-in-services-design.md
 - **App contract, the one change:** two 500s now answer Nest's generic `{ statusCode: 500, message: 'Internal server error' }`, with the real message in the server log: no free join code after 5 draws, and a misconfigured inventory effect.
 - **Final review** (a fresh reviewer, 2026-12-15): ready to merge, 2 minor findings, both fixed: six comments still said a service throws a status code, and 13 converted throws had no unit test (each new test was checked by removing its throw).
 - **1729 unit tests green (108 suites) + 394 e2e green (19 suites)** — both **measured** 2026-12-15 (`Tests: 394 passed, 394 total`, on a database rebuilt from all 40 migrations; the e2e ran before the review's fixes, which changed only comments and unit tests).
-
-**Next:** to be chosen. Candidates from the phone-change spec's "Built for later": identity verification (PASS/NICE/KCB), recycled numbers, the admin restoring an account by hand, request throttling.
 
 ## Sign-in and cooldown hardening: complete (2026-12-14)
 
@@ -413,18 +438,19 @@ Orders → audits → purchase reservations → cross-cutting concerns → Redis
 ## Resume on a new machine
 The DB, secrets, and generated client are **not** in the repo. After `git pull`:
 1. `npm install`
-2. Recreate the gitignored env files (copy from the other laptop): **`.env`** and **`.env.test`** (both carry `SEED_ADMIN_EMAIL`, `SEED_ADMIN_PASSWORD` and `SEED_ADMIN_PHONE` (a new admin's mobile; required since 2026-11-29; since 2026-12-06 it only seeds a new admin, and an existing admin keeps the number the app gave it), the `MINIO_*` + `S3_*` block, `PHONE_VERIFIER`, `PUSH_SENDER`, `SOCIAL_VERIFIER`, `LOGIN_TOKEN_ENCRYPTION_KEY` (32 bytes base64), `VERIFICATION_CODE_SECRET`; with `SOCIAL_VERIFIER=real`, the ten provider vars and the Apple `.p8` file, which is git-ignored). `DATABASE_URL` must **not** include `sslmode=require` for the local container. Keep each file's `MINIO_ROOT_PASSWORD` and `S3_SECRET_KEY` equal — a mismatch triggers `SignatureDoesNotMatch` on boot.
-3. `docker compose up -d` (postgres + redis + **minio** + **mailpit** — MinIO console at `localhost:${MINIO_CONSOLE_PORT}`, Mailpit inbox at `localhost:${MAILPIT_UI_PORT}`). The app and **every** e2e suite need Redis up (BullMQ connects at boot), and every suite that signs up with a password needs Mailpit (sign-up reads an email code).
+2. Recreate the gitignored env files (copy from the other laptop): **`.env`** and **`.env.test`** (both carry `SEED_ADMIN_EMAIL`, `SEED_ADMIN_PASSWORD` and `SEED_ADMIN_PHONE` (a new admin's mobile; required since 2026-11-29; since 2026-12-06 it only seeds a new admin, and an existing admin keeps the number the app gave it), the `MINIO_*` + `S3_*` block, `PHONE_VERIFIER`, `PUSH_SENDER`, `SOCIAL_VERIFIER`, `LOGIN_TOKEN_ENCRYPTION_KEY` (32 bytes base64), `VERIFICATION_CODE_SECRET`, `RATE_LIMIT_REDIS_PASSWORD`; with `SOCIAL_VERIFIER=real`, the ten provider vars and the Apple `.p8` file, which is git-ignored). `DATABASE_URL` must **not** include `sslmode=require` for the local container. Keep each file's `MINIO_ROOT_PASSWORD` and `S3_SECRET_KEY` equal — a mismatch triggers `SignatureDoesNotMatch` on boot.
+3. `docker compose up -d` (postgres + redis + **redis-rate-limit** + **minio** + **mailpit** — MinIO console at `localhost:${MINIO_CONSOLE_PORT}`, Mailpit inbox at `localhost:${MAILPIT_UI_PORT}`). The app and **every** e2e suite need Redis up (BullMQ connects at boot) and `redis-rate-limit` (a password login answers 503 without it), and every suite that signs up with a password needs Mailpit (sign-up reads an email code).
 4. `npx prisma generate` (client generates into `src/generated/prisma`, which is gitignored)
 5. `npx prisma migrate deploy` then `npm run seed` (or `npx prisma migrate reset --force` which also seeds via `prisma/seed.ts`). **An existing database whose admin has no phone yet** (anything seeded before 2026-11-29): `20261129131220_accounts_phone_required` fails on the NULL and changes nothing. Since 2026-12-06 **the seed never changes an existing admin's number**, so give the admin its phone by hand, in `psql`, with the values from that machine's `.env` (digits only, and the email lowercase): `UPDATE accounts SET phone = '<SEED_ADMIN_PHONE>' WHERE id = (SELECT account_id FROM account_login_methods WHERE method = 'local' AND email = '<SEED_ADMIN_EMAIL>');` (1 row). If the database is otherwise up to date, run that, then `migrate deploy`. If it's further behind, `migrate deploy` applies the older migrations and stops at this one, marked failed; then `npx prisma migrate resolve --rolled-back 20261129131220_accounts_phone_required`, the `UPDATE` above, check `SELECT count(*) FROM accounts WHERE phone IS NULL` is 0, and `migrate deploy` again (`20261206020717_phone_claims` then gives the admin its claim).
-6. `npm test` (unit — 1729 green across 108 suites) and `npm run test:e2e` (19 suites, incl. uploads, CSV·xlsx import/export, notifications via Mailpit, phone verification, account recovery, push, social login, members, accounts, leaving and the phone change)
+6. `npm test` (unit — 1824 green across 115 suites) and `npm run test:e2e` (20 suites, incl. uploads, CSV·xlsx import/export, notifications via Mailpit, phone verification, account recovery, push, social login, members, accounts, leaving, the phone change and the rate limits)
 
 Latest migration: `prisma/migrations/20261213153847_account_last_signed_out_at`. (`20261206020717_phone_claims` gives every existing live account its claim, so `migrate deploy` is enough on an older database.) The seed also adds new permissions (e.g. `companies.refuse`), so run `npm run seed` after every pull that changes `prisma/seed.ts`. **Keep the `prisma` CLI + `@prisma/client` + `@prisma/adapter-pg` all on the same major (v7); don't bump to the v8 RC.**
 
 ⚠️ **A dev database from before the roles & branches track** (e.g. the other laptop's): `20261107182006_branch_managers` drops `company_stores.manager_user_id` **without copying it** (only this machine's database was checked, and it had no manager links). Before `migrate deploy` there, note each corner's manager, then put them back with `POST /profiles/:id/branches { cornerId }` (the old `PUT /users/:id/branch` is gone).
 
 ## Key references in-repo
-- `docs/superpowers/specs/2026-12-06-final-review-follow-ups-design.md` + `docs/superpowers/plans/2026-12-06-final-review-follow-ups.md` — the phone-change review's follow-ups (latest)
+- `docs/superpowers/specs/2026-12-16-request-throttling-design.md` + `docs/superpowers/plans/2026-12-16-request-throttling.md` — request throttling (latest)
+- `docs/superpowers/specs/2026-12-06-final-review-follow-ups-design.md` + `docs/superpowers/plans/2026-12-06-final-review-follow-ups.md` — the phone-change review's follow-ups
 - `docs/superpowers/specs/2026-12-03-changing-phone-number-design.md` + `docs/superpowers/plans/2026-12-03-changing-phone-number.md` — changing your phone number
 - `docs/superpowers/specs/2026-11-30-company-certificate-design.md` + `docs/superpowers/plans/2026-11-30-company-certificate.md` — the business registration certificate
 - `docs/superpowers/specs/2026-11-30-declining-join-requests-design.md` + `docs/superpowers/plans/2026-11-30-declining-join-requests.md` — declining a join request

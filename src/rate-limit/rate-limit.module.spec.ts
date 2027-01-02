@@ -1,14 +1,19 @@
-import { Logger } from '@nestjs/common';
+import { Logger, type ExecutionContext } from '@nestjs/common';
 import type { ConfigService } from '@nestjs/config';
+import { Reflector } from '@nestjs/core';
 import Redis from 'ioredis';
 import type { Pool } from 'tarn';
 import type { Env } from '../config/env.schema';
+import { FailOpenThrottlerStorage } from './fail-open-throttler.storage';
+import type { RateLimitSettings } from './rate-limit-settings';
 import {
   buildRateLimitRedis,
   buildRateLimitRedisPool,
+  buildThrottlerOptions,
   RateLimitModule,
 } from './rate-limit.module';
 import type { PooledConnection } from './redis-transaction.service';
+import { SendsMessages } from './sends-messages.decorator';
 
 describe('RateLimitModule', () => {
   const values: Partial<Env> = {
@@ -153,6 +158,68 @@ describe('RateLimitModule', () => {
         'Connection is closed.',
       );
       expect(connect).toHaveBeenCalledTimes(1);
+    });
+  });
+
+  describe('buildThrottlerOptions (the request limits)', () => {
+    class MailController {
+      @SendsMessages()
+      send(this: void) {}
+      list(this: void) {}
+    }
+    const contextOf = (handler: () => void) =>
+      ({
+        getHandler: () => handler,
+        getClass: () => MailController,
+      }) as unknown as ExecutionContext;
+
+    const settings = {
+      requestsPerMinute: 100,
+      sendsPerMinute: 3,
+    } as RateLimitSettings;
+    const storage = {} as FailOpenThrottlerStorage;
+
+    const build = () => {
+      const options = buildThrottlerOptions(settings, storage, new Reflector());
+      if (Array.isArray(options)) {
+        throw new Error('expected the object form');
+      }
+      return options;
+    };
+
+    it('counts in our storage: every request, and the sending routes a second time', () => {
+      const options = build();
+
+      expect(options.storage).toBe(storage);
+      expect(options.throttlers).toEqual([
+        { name: 'default', ttl: 60_000, limit: 100 },
+        expect.objectContaining({ name: 'sending', ttl: 60_000, limit: 3 }),
+      ]);
+    });
+
+    it('the sending limit skips every route not marked @SendsMessages()', () => {
+      const sending = build().throttlers[1];
+
+      expect(sending.skipIf?.(contextOf(MailController.prototype.list))).toBe(
+        true,
+      );
+      expect(sending.skipIf?.(contextOf(MailController.prototype.send))).toBe(
+        false,
+      );
+    });
+
+    it('the sending limit counts by address, signed in or not (many accounts give no fresh count)', () => {
+      const sending = build().throttlers[1];
+
+      expect(
+        sending.getTracker?.(
+          {
+            headers: { authorization: 'Bearer good' },
+            ip: '::ffff:203.0.113.9',
+          },
+          contextOf(MailController.prototype.send),
+        ),
+      ).toBe('address:203.0.113.9');
     });
   });
 

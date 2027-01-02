@@ -289,4 +289,56 @@ describe('validateEnv — provider selection and secrets', () => {
       );
     });
   });
+
+  describe('TRUST_PROXY (which proxies in front of the server are ours)', () => {
+    const productionEnv = {
+      ...baseEnv,
+      NODE_ENV: 'production',
+      PHONE_VERIFIER: 'octomo',
+      OCTOMO_API_KEY: 'live-key',
+      PUSH_SENDER: 'fcm',
+      FIREBASE_SERVICE_ACCOUNT_PATH: '/run/secrets/firebase.json',
+      SOCIAL_VERIFIER: 'real',
+      KAKAO_NATIVE_APP_KEY: 'kakao-native',
+      KAKAO_ADMIN_KEY: 'kakao-admin',
+      GOOGLE_CLIENT_IDS: 'google-web',
+      GOOGLE_CLIENT_SECRET: 'google-secret',
+      APPLE_TEAM_ID: 'apple-team',
+      APPLE_KEY_ID: 'apple-key',
+      APPLE_PRIVATE_KEY_PATH: '/run/secrets/apple.p8',
+      APPLE_BUNDLE_ID: 'com.example.app',
+      FACEBOOK_APP_ID: 'facebook-app',
+      FACEBOOK_APP_SECRET: 'facebook-app-secret',
+    };
+
+    it('may be left out outside production', () => {
+      expect(validateEnv({ ...baseEnv }).TRUST_PROXY).toBeUndefined();
+    });
+
+    it.each([
+      ['0', 0],
+      ['1', 1],
+      [' 2 ', 2],
+    ])('%j → a number of hops', (value, hops) => {
+      expect(validateEnv({ ...baseEnv, TRUST_PROXY: value }).TRUST_PROXY).toBe(
+        hops,
+      );
+    });
+
+    it("anything else stays text: our proxies' addresses", () => {
+      expect(
+        validateEnv({ ...baseEnv, TRUST_PROXY: ' 10.0.0.0/8, 10.1.2.3 ' })
+          .TRUST_PROXY,
+      ).toBe('10.0.0.0/8, 10.1.2.3');
+    });
+
+    it('is required in production', () => {
+      expect(() => validateEnv(productionEnv)).toThrow(
+        /TRUST_PROXY: required in production/,
+      );
+      expect(validateEnv({ ...productionEnv, TRUST_PROXY: '0' })).toMatchObject(
+        { NODE_ENV: 'production', TRUST_PROXY: 0 },
+      );
+    });
+  });
 });
